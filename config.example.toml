@@ -21,6 +21,9 @@ archive_root = ""
 [service]
 host = "127.0.0.1"
 port = 8844
+# Extra hostnames used to open the dashboard, such as a reverse proxy's name.
+# localhost, IP addresses, host above, and this Mac's .local name always work.
+allowed_hosts = [] # e.g. ["paperless.example.com"]
 # Intervals are between 1 and 86400 seconds.
 poll_seconds = 5
 file_stability_seconds = 10

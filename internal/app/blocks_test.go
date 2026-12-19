@@ -34,7 +34,7 @@ func TestBlockAPIRejectsInvalidAndConcurrentRequests(t *testing.T) {
 		{"127.0.0.1:1234", valid + `{}`, http.StatusBadRequest},
 		{"127.0.0.1:1234", valid, http.StatusConflict},
 	} {
-		request := httptest.NewRequest("POST", "/api/jobs/blocks/classify-blocks", strings.NewReader(tt.body))
+		request := httptest.NewRequest("POST", "http://localhost:8844/api/jobs/blocks/classify-blocks", strings.NewReader(tt.body))
 		request.RemoteAddr = tt.addr
 		request.SetPathValue("jobID", "blocks")
 		response := httptest.NewRecorder()
@@ -83,7 +83,7 @@ func TestBlockClassificationPersistsAndRejectsStaleInference(t *testing.T) {
 			}))
 			defer server.Close()
 			p.cfg.Bonsai.Endpoint = server.URL
-			request := httptest.NewRequest("POST", "/api/jobs/blocks/classify-blocks", strings.NewReader(`{"source_hash":"source","distance_multiplier":1}`))
+			request := httptest.NewRequest("POST", "http://localhost:8844/api/jobs/blocks/classify-blocks", strings.NewReader(`{"source_hash":"source","distance_multiplier":1}`))
 			request.RemoteAddr = "192.168.1.2:1234"
 			request.SetPathValue("jobID", "blocks")
 			response := httptest.NewRecorder()

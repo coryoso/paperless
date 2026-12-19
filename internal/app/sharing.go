@@ -1,15 +1,20 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"paperless/internal/config"
 )
+
+// Every dashboard refresh waits for this check, so it must not hang.
+const sharingListTimeout = 2 * time.Second
 
 type ScannerShareStatus struct {
 	Checked bool
@@ -20,7 +25,16 @@ func InboxShareStatus(inbox string) ScannerShareStatus {
 	if runtime.GOOS != "darwin" {
 		return ScannerShareStatus{}
 	}
-	output, err := exec.Command("/usr/sbin/sharing", "-l").Output()
+	return inboxShareStatus(inbox, sharingListTimeout, "/usr/sbin/sharing", "-l")
+}
+
+func inboxShareStatus(inbox string, timeout time.Duration, name string, args ...string) ScannerShareStatus {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, name, args...)
+	// Do not keep waiting if a child process still holds the output pipe.
+	command.WaitDelay = 100 * time.Millisecond
+	output, err := command.Output()
 	if err != nil {
 		return ScannerShareStatus{}
 	}

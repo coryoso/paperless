@@ -78,9 +78,9 @@ func TestNativeActionsRejectNonLocalRequests(t *testing.T) {
 		sharingSettingsOpener: func(context.Context) error { t.Fatal("opened native settings"); return nil },
 	}
 	for _, path := range []string{"/api/setup/documents-directory", "/api/setup/open-sharing-settings"} {
-		request := httptest.NewRequest(http.MethodPost, "http://paperless.test"+path, nil)
+		request := httptest.NewRequest(http.MethodPost, "http://localhost:8844"+path, nil)
 		request.RemoteAddr = "192.168.1.2:1234"
-		request.Header.Set("Origin", "http://paperless.test")
+		request.Header.Set("Origin", "http://localhost:8844")
 		recorder := httptest.NewRecorder()
 		p.handler().ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "Mac running the service") {
@@ -104,7 +104,7 @@ func TestModelSetupPersistsProviderAndRestarts(t *testing.T) {
 	}
 	p := &Processor{cfg: config.Default(), configPath: path, restart: make(chan struct{}, 1)}
 	for _, provider := range []string{"fm", "ollama"} {
-		request := httptest.NewRequest(http.MethodPost, "/api/setup/model", strings.NewReader(`{"provider":"`+provider+`"}`))
+		request := httptest.NewRequest(http.MethodPost, "http://localhost:8844/api/setup/model", strings.NewReader(`{"provider":"`+provider+`"}`))
 		request.RemoteAddr = "192.168.1.2:54321"
 		recorder := httptest.NewRecorder()
 		p.handler().ServeHTTP(recorder, request)
@@ -231,7 +231,7 @@ func TestBonsaiInstallationSavesEndpointButLeavesProviderUntilSaved(t *testing.T
 				}
 				return "http://127.0.0.1:49152", nil
 			}}
-			r := httptest.NewRequest(http.MethodPost, "/api/setup/bonsai/install", strings.NewReader(`{"install":true}`))
+			r := httptest.NewRequest(http.MethodPost, "http://localhost:8844/api/setup/bonsai/install", strings.NewReader(`{"install":true}`))
 			r.RemoteAddr = "192.168.1.2:1234"
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()

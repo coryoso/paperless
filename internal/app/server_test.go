@@ -24,7 +24,8 @@ import (
 
 func TestDashboardRejectsCrossOriginWritesBeforeHandling(t *testing.T) {
 	// No processor state: rejected requests must never reach a handler.
-	handler := (&Processor{}).handler()
+	cfg := config.Config{Service: config.Service{Host: "127.0.0.1", AllowedHosts: []string{"paperless.test"}}}
+	handler := (&Processor{cfg: cfg}).handler()
 	for _, route := range []string{
 		"POST /api/jobs/pages/page-selection",
 		"POST /api/jobs/pages/classify-blocks",
