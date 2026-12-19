@@ -21,13 +21,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"paperless/internal/buildinfo"
 	"paperless/internal/classify"
 	"paperless/internal/config"
+	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
 	"paperless/internal/progress"
 )
@@ -118,15 +118,6 @@ type ocrBox struct {
 	Text       string  `json:"text"`
 }
 
-type processingWork struct {
-	inbox     bool
-	reprocess bool
-	jobID     string
-	inputPath string
-	scanTime  time.Time
-	state     *runState
-}
-
 func serveDashboard(ctx context.Context, cfg config.Config, configPath string) error {
 	processor, cleanup, err := newProcessorAtPath(ctx, cfg, configPath)
 	if err != nil {
@@ -180,7 +171,7 @@ func runService(ctx context.Context, cfg config.Config, configPath string) error
 		case <-backupTicker.C:
 			backup()
 		case <-ticker.C:
-			count, err := processor.queueInboxOnce(serviceCtx, processor.processingQueue)
+			count, err := processor.queueInboxOnce(serviceCtx)
 			if err != nil {
 				slog.Error("inbox processing failed", "error", err)
 			} else if count > 0 {
@@ -209,7 +200,7 @@ func (p *Processor) serve(ctx context.Context) error {
 	defer p.dashboardEvents.close()
 	defer p.runs.changes.close()
 	workersDone := make(chan struct{})
-	go func() { defer close(workersDone); p.processQueue(workerCtx, p.processingQueue) }()
+	go func() { defer close(workersDone); _ = p.processQueue(workerCtx, false) }()
 	defer func() { stopWorkers(); <-workersDone }()
 	similarityDone := make(chan struct{})
 	go func() { defer close(similarityDone); p.processSimilarity(workerCtx) }()
@@ -435,59 +426,14 @@ func (p *Processor) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
-	if err := p.createJob(r.Context(), jobID, uploadPath, info, state.reporter()); err != nil {
+	// Publish first: a worker may start as soon as the job is committed.
+	state.publish(progressEvent("upload", "saved", "Upload stored; queueing document processing.", 6))
+	if _, err := p.queueJob(r.Context(), db.QueuedWork{JobID: jobID, RunID: runID, ClientID: clientID}, uploadPath, info, state.reporter()); err != nil {
+		state.finish(err)
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
-	state.publish(progressEvent("upload", "saved", "Upload stored; document processing queued.", 6))
-	select {
-	case p.processingQueue <- processingWork{jobID: jobID, inputPath: uploadPath, scanTime: info.ModTime(), state: state}:
-	case <-r.Context().Done():
-		writeAPIError(w, r.Context().Err(), http.StatusRequestTimeout)
-		return
-	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "job_id": jobID})
-}
-
-func (p *Processor) processQueue(ctx context.Context, queue <-chan processingWork) {
-	var workers sync.WaitGroup
-	// One worker can classify while the others perform bounded OCR work.
-	for i := 0; i < ocrWorkerCount(p.cfg)+1; i++ {
-		workers.Add(1)
-		go func() { defer workers.Done(); p.processWorker(ctx, queue) }()
-	}
-	workers.Wait()
-}
-
-func (p *Processor) processWorker(ctx context.Context, queue <-chan processingWork) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case work, ok := <-queue:
-			if !ok || ctx.Err() != nil {
-				return
-			}
-			processCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-			var reporter progress.Reporter
-			if work.state != nil {
-				reporter = work.state.reporter()
-			}
-			processErr := p.processCreatedJob(processCtx, work.jobID, work.inputPath, work.scanTime, !work.inbox, work.reprocess, reporter)
-			cancel()
-			if work.state != nil {
-				work.state.finish(processErr)
-			}
-			if work.inbox {
-				p.processingMu.Lock()
-				delete(p.inboxPending, work.inputPath)
-				p.processingMu.Unlock()
-				if processErr != nil {
-					slog.Error("inbox processing failed", "path", work.inputPath, "error", processErr)
-				}
-			}
-		}
-	}
 }
 
 func (p *Processor) handleRunEvents(w http.ResponseWriter, r *http.Request) {

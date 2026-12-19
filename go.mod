@@ -7,6 +7,7 @@ require (
 	golang.org/x/image v0.43.0
 	golang.org/x/sys v0.47.0
 	howett.net/plist v1.0.1
+	maragu.dev/goqite v0.4.0
 	modernc.org/sqlite v1.59.0
 )
 

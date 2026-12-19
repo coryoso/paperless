@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"paperless/internal/config"
+	"paperless/internal/db"
 	"paperless/internal/ocr"
 	"paperless/internal/progress"
 )
@@ -114,15 +115,12 @@ func TestUploadQueueOverlapsOCRBeforeClassification(t *testing.T) {
 			t.Fatal(err)
 		}
 		info, _ := os.Stat(path)
-		state := p.runs.create(id)
-		if err := p.createJob(ctx, id, path, info, state.reporter()); err != nil {
+		if _, err := p.queueJob(ctx, db.QueuedWork{JobID: id, RunID: id}, path, info, nil); err != nil {
 			t.Fatal(err)
 		}
-		p.processingQueue <- processingWork{jobID: id, inputPath: path, scanTime: info.ModTime(), state: state}
 	}
-	close(p.processingQueue)
 	done := make(chan struct{})
-	go func() { defer close(done); p.processQueue(ctx, p.processingQueue) }()
+	go func() { defer close(done); _ = p.processQueue(ctx, true) }()
 	defer func() {
 		cancel()
 		select {
