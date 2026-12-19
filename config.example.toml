@@ -2,6 +2,8 @@
 # Recipient-specific addresses can be entered when editing a recipient there.
 recipient_addresses = [] # e.g. ["Musterstraße 12, 12345 Berlin"]
 
+# ~/ and variables such as $HOME are expanded at the start of a path. In an
+# absolute path, a dollar sign is part of the folder name.
 [paths]
 inbox = "~/Paperless-Inbox"
 raw = "~/Paperless/raw"
@@ -19,6 +21,7 @@ archive_root = ""
 [service]
 host = "127.0.0.1"
 port = 8844
+# Intervals are between 1 and 86400 seconds.
 poll_seconds = 5
 file_stability_seconds = 10
 
@@ -40,7 +43,7 @@ engine = "d1"
 endpoint = "" # optional: a local llama.cpp server already running a decision model
 
 # Set provider to "bonsai" for PrismML Bonsai, or "fm" for Apple Foundation Models via the local fm command.
-# fm uses the system model; only enabled and timeout_seconds below also apply.
+# fm uses the system model; only enabled and timeout_seconds below also apply, and model keeps the Ollama choice.
 [llm]
 provider = "ollama"
 endpoint = "http://localhost:11434"
