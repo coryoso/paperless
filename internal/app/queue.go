@@ -189,6 +189,7 @@ func (p *Processor) claimQueuedWork(ctx context.Context, job sqlc.Job, work *pro
 		return false, err
 	}
 	p.removeSupersededInputs(ctx, job)
+	p.removeSupersededCopies(ctx, job, work.inputPath)
 	_ = p.store.Queries.AddEvent(ctx, sqlc.AddEventParams{JobID: job.ID, CreatedAt: db.Now(), Level: "info", Message: "resumed interrupted processing"})
 	p.notifyDashboard()
 	return true, nil

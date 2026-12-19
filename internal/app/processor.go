@@ -43,6 +43,9 @@ const (
 	StatusRejected    = "rejected"
 )
 
+// copyTimeFormat starts the names of raw copies, processing inputs, and duplicates.
+const copyTimeFormat = "20060102-150405"
+
 var supportedInputs = map[string]bool{
 	".pdf":  true,
 	".png":  true,
@@ -204,7 +207,7 @@ func (p *Processor) recordJob(ctx context.Context, jobID, inputPath string, info
 		ID:             jobID,
 		SourceFilename: filepath.Base(inputPath),
 		CurrentPath:    inputPath,
-		ScanTimestamp:  info.ModTime().UTC().Format(time.RFC3339),
+		ScanTimestamp:  scanTimestamp(info),
 		UpdatedAt:      db.Now(),
 		Status:         StatusReceived,
 	}, work)
@@ -213,6 +216,10 @@ func (p *Processor) recordJob(ctx context.Context, jobID, inputPath string, info
 	}
 	p.notifyDashboard()
 	return true, nil
+}
+
+func scanTimestamp(info os.FileInfo) string {
+	return info.ModTime().UTC().Format(time.RFC3339)
 }
 
 func (p *Processor) processCreatedJob(ctx context.Context, work processingWork, reporter progress.Reporter) error {
@@ -265,7 +272,7 @@ func (p *Processor) processCreatedJob(ctx context.Context, work processingWork, 
 
 func (p *Processor) processJob(ctx context.Context, work processingWork, reporter progress.Reporter) error {
 	jobID, inboxPath := work.JobID, work.inputPath
-	timestamp := time.Now().Format("20060102-150405")
+	timestamp := time.Now().Format(copyTimeFormat)
 	// Preserve the input format until OCR converts it to a searchable PDF.
 	// Renaming an image to .pdf makes the renderer send it to Poppler.
 	sourceName := safeInputName(filepath.Base(inboxPath))
@@ -278,6 +285,7 @@ func (p *Processor) processJob(ctx context.Context, work processingWork, reporte
 		reporter.Info("prepare", "raw", "Keeping an untouched raw copy.", 0, 0, 10)
 		rawPath := uniquePath(filepath.Join(p.cfg.Paths.Raw, timestamp+"__"+jobID[:8]+"__"+sourceName))
 		if err := copyFile(inboxPath, rawPath); err != nil {
+			_ = os.Remove(rawPath) // A partial copy is not an original.
 			return err
 		}
 		hash, err := sha256File(rawPath)
@@ -696,8 +704,8 @@ func (p *Processor) ApproveJob(ctx context.Context, jobID, folder, filename, phy
 		return "", err
 	}
 
-	// The correction is already saved. Notify even if a later archive/learning
-	// step fails, so other dashboards display the state that actually persisted.
+	// The correction is already saved. Notify even if archiving fails, so other
+	// dashboards display the state that actually persisted.
 	defer p.notifyDashboard()
 	if err := p.store.Queries.SetManualArchived(ctx, sqlc.SetManualArchivedParams{
 		CurrentPath:            finalPath,
@@ -711,10 +719,12 @@ func (p *Processor) ApproveJob(ctx context.Context, jobID, folder, filename, phy
 		return "", err
 	}
 	archive.committed = true
-	if err := archive.cleanup(selectedPath); err != nil {
-		return "", fmt.Errorf("document archived, but could not remove the previous copy: %w", err)
+	// The document is archived: later problems must not look like a failed
+	// approval, and a closed browser tab must not skip the remaining steps.
+	if err := archive.cleanup(job.CurrentPath); err != nil {
+		slog.Warn("document archived, but could not remove previous copies", "job", jobID, "error", err)
 	}
-	if err := p.store.LearnApproval(ctx, db.Approval{
+	if err := p.store.LearnApproval(context.WithoutCancel(ctx), db.Approval{
 		RecipientProfileID: profileID,
 		RecipientName:      recipientName,
 		RecipientAddresses: recipientAddresses,
@@ -727,7 +737,7 @@ func (p *Processor) ApproveJob(ctx context.Context, jobID, folder, filename, phy
 		Filename:           c.SuggestedFilename,
 		Weight:             1,
 	}); err != nil {
-		return "", err
+		slog.Warn("document archived, but could not learn from the approval", "job", jobID, "error", err)
 	}
 	p.wakeSimilarity()
 	return finalPath, nil
@@ -744,6 +754,9 @@ func (p *Processor) RejectJob(ctx context.Context, jobID string) error {
 		return fmt.Errorf("only review jobs can be rejected, got status %q", job.Status)
 	}
 
+	if p.inboxFileReplaced(job) {
+		job.CurrentPath = "" // A newer scan took over the filename.
+	}
 	files := []jobArtifact{
 		{path: job.CurrentPath, roots: p.jobRuntimeRoots()},
 		{path: job.RawPath, roots: []string{p.cfg.Paths.Raw}},
@@ -754,6 +767,16 @@ func (p *Processor) RejectJob(ctx context.Context, jobID string) error {
 			path:  filepath.Join(p.cfg.Paths.Processing, filepath.Base(job.RawPath)),
 			roots: []string{p.cfg.Paths.Processing},
 		})
+	}
+	// Reprocessing and interruptions can leave more copies than the record names.
+	copies, err := p.namedCopies(ctx, job, p.cfg.Paths.Raw, p.cfg.Paths.Processing, p.cfg.Paths.Review, p.cfg.Paths.Duplicates)
+	if err != nil {
+		return err
+	}
+	for _, artifact := range copies {
+		if !sameFile(artifact.path, job.FinalPath) {
+			files = append(files, artifact)
+		}
 	}
 	files = append(files, jobArtifact{
 		path:      filepath.Join(p.cfg.Paths.Processing, job.ID),
@@ -769,7 +792,11 @@ func (p *Processor) RejectJob(ctx context.Context, jobID string) error {
 		validatedPaths[index] = validatedPath
 	}
 	for index, artifact := range files {
-		if err := removeJobArtifact(validatedPaths[index], artifact.recursive); err != nil {
+		remove := p.removeStoredCopy
+		if artifact.recursive {
+			remove = os.RemoveAll
+		}
+		if err := remove(validatedPaths[index]); err != nil {
 			return err
 		}
 	}
@@ -782,6 +809,16 @@ func (p *Processor) RejectJob(ctx context.Context, jobID string) error {
 	}
 	p.notifyDashboard()
 	return nil
+}
+
+// inboxFileReplaced reports whether the inbox file that job failed to ingest has
+// since changed, so that it no longer belongs to job.
+func (p *Processor) inboxFileReplaced(job sqlc.Job) bool {
+	if _, err := validateJobArtifact(jobArtifact{path: job.CurrentPath, roots: []string{p.cfg.Paths.Inbox}}); err != nil || job.CurrentPath == "" {
+		return false
+	}
+	info, err := os.Stat(job.CurrentPath)
+	return err == nil && scanTimestamp(info) != job.ScanTimestamp
 }
 
 type jobArtifact struct {
@@ -893,7 +930,7 @@ func (p *Processor) folders(ctx context.Context) ([]string, error) {
 	if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
 		walkErr := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 			if walkErr != nil {
-				return walkErr
+				return skipUnreadable(entry) // syncFolderInventory logs these.
 			}
 			if !entry.IsDir() || path == root {
 				return nil
@@ -990,9 +1027,20 @@ func (p *Processor) syncFolderInventory(ctx context.Context) error {
 	if _, err := os.Stat(root); err != nil {
 		return nil
 	}
+	rootReadable := true
+	var unreadable []string
 	if err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || !d.IsDir() || path == root {
-			return err
+		if err != nil {
+			slog.Warn("skipping unreadable archive folder", "path", path, "error", err)
+			if path == root {
+				rootReadable = false
+			} else if rel, relErr := filepath.Rel(root, path); relErr == nil && !errors.Is(err, os.ErrNotExist) {
+				unreadable = append(unreadable, filepath.ToSlash(rel))
+			}
+			return skipUnreadable(d)
+		}
+		if !d.IsDir() || path == root {
+			return nil
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
@@ -1010,7 +1058,25 @@ func (p *Processor) syncFolderInventory(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if !rootReadable {
+		return nil
+	}
+	// Folders that could not be checked are not stale.
+	for _, folder := range unreadable {
+		if _, err := p.store.Conn().ExecContext(ctx, `UPDATE folders SET last_seen=? WHERE substr(path, 1, length(?)) = ?`, now, folder+"/", folder+"/"); err != nil {
+			return err
+		}
+	}
 	return p.store.Queries.DeleteStaleArchiveFolders(ctx, now)
+}
+
+// skipUnreadable continues a folder walk after an error. entry is nil if the
+// root itself is missing.
+func skipUnreadable(entry os.DirEntry) error {
+	if entry == nil || entry.IsDir() {
+		return filepath.SkipDir
+	}
+	return nil
 }
 
 func (p *Processor) finalPath(folder, filename string) (string, error) {

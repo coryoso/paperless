@@ -73,6 +73,13 @@ func (p *Processor) queueInboxOnce(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return count, err
 		}
+		// An unchanged file that already failed is not queued again; its document
+		// can be retried from the dashboard.
+		if failed, err := p.store.InputFailed(ctx, path, scanTimestamp(info)); err != nil {
+			return count, err
+		} else if failed {
+			continue
+		}
 		created, err := p.queueJob(ctx, db.QueuedWork{JobID: randomID(), Inbox: true}, path, info, nil)
 		if err != nil {
 			return count, err

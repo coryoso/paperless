@@ -38,8 +38,10 @@ func (a *reviewArchive) rollback() error {
 	return err
 }
 
-func (a *reviewArchive) cleanup(source string) error {
-	return errors.Join(removeJobArtifact(a.backup, false), removeJobArtifact(source, false))
+// cleanup removes the previous archive and the review PDF. Call it only once the
+// new archive is committed.
+func (a *reviewArchive) cleanup(review string) error {
+	return errors.Join(removeJobArtifact(a.backup, false), removeJobArtifact(review, false))
 }
 
 func (p *Processor) prepareReviewArchive(ctx context.Context, job sqlc.Job, destination string, replace bool) (_ *reviewArchive, err error) {
