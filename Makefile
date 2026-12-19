@@ -18,12 +18,9 @@ PORT ?=
 FORCE ?=
 GOVULNCHECK_VERSION ?= v1.11.0
 
-# --bun runs the Node-based tsc and Biome launchers with Bun, so Node.js is not needed.
-BUN_RUN = bun --bun run
-
 CONFIGURE_FLAGS = --llm-provider "$(LLM_PROVIDER)" $(if $(FORCE),--force) $(if $(BASE),--base "$(BASE)") $(if $(INBOX),--inbox "$(INBOX)") $(if $(ARCHIVE),--archive "$(ARCHIVE)") $(if $(STATE_DIR),--state-dir "$(STATE_DIR)") $(if $(PORT),--port "$(PORT)")
 
-.PHONY: help build web-install web-build web-dev web-test web-lint web-fmt web-fmt-check setup configure init init-folders doctor backup run serve open process dry-run model test test-unit test-race test-ocr acceptance vulncheck vulncheck-go vulncheck-web go-update fmt fmt-check go-fmt go-fmt-check lint vet check sqlc service-install service-start service-stop service-status
+.PHONY: help build bun-version web-install web-build web-dev web-test web-lint web-fmt web-fmt-check setup configure init init-folders doctor backup run serve open process dry-run model test test-unit test-race test-ocr acceptance vulncheck vulncheck-go vulncheck-web go-update fmt fmt-check go-fmt go-fmt-check lint vet check sqlc service-install service-start service-stop service-status
 
 help: ## Show the available commands and optional variables.
 	@awk 'BEGIN {FS = ":.*## "; printf "Paperless local commands\n\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-17s %s\n", $$1, $$2} END {printf "\nVariables: CONFIG, INBOX, BASE, ARCHIVE, STATE_DIR, PORT, FILE, MODEL, LLM_PROVIDER, FORCE\n"}' $(MAKEFILE_LIST)
@@ -32,26 +29,32 @@ build: web-build ## Build the React client and compile the single Paperless bina
 	@mkdir -p "$(dir $(BINARY))"
 	go build -ldflags "$(LDFLAGS) $(BUILD_LDFLAGS)" -o "$(BINARY)" ./cmd/paperless
 
-web-install: ## Install the Bun-managed React client dependencies.
+bun-version:
+	@want="$$(cat .bun-version)"; have="$$(bun --version)"; \
+	if [ "$$(printf '%s\n' "$$want" "$$have" | sort -V | head -n 1)" != "$$want" ]; then \
+		echo "Bun $$want or newer is required, but $$have is installed. Run: bun upgrade (or brew upgrade bun)" >&2; exit 1; \
+	fi
+
+web-install: bun-version ## Install the Bun-managed React client dependencies.
 	cd web && bun install --frozen-lockfile
 
-web-build: web-install ## Build the client-side React app for embedding in Go.
-	cd web && $(BUN_RUN) build
+web-build: web-install ## Type check and build the client-side React app for embedding in Go.
+	cd web && bun check && bun run build
 
 web-dev: web-install ## Run the React development server with API proxying to Paperless.
-	cd web && $(BUN_RUN) dev
+	cd web && bun run dev
 
 web-test: web-install ## Run the React client tests.
-	cd web && $(BUN_RUN) test
+	cd web && bun test
 
-web-lint: web-install ## Lint the frontend with Biome (read-only).
-	cd web && $(BUN_RUN) lint
+web-lint: web-install ## Lint the frontend with bun lint (read-only).
+	cd web && bun lint --max-warnings 0
 
-web-fmt: web-install ## Format the frontend with Biome.
-	cd web && $(BUN_RUN) fmt
+web-fmt: web-install ## Format the frontend with bun fmt.
+	cd web && bun fmt
 
 web-fmt-check: web-install ## Check frontend formatting without changing files.
-	cd web && $(BUN_RUN) fmt:check
+	cd web && bun fmt --check
 
 setup: build ## First-time setup: create config, install dependencies, create folders, and check everything.
 	@if [ ! -f "$(CONFIG)" ]; then \
@@ -122,7 +125,7 @@ go-fmt: ## Format all Go source files.
 go-fmt-check: ## Check Go formatting without changing files.
 	@files="$$(gofmt -l cmd internal)"; if [ -n "$$files" ]; then echo "$$files"; exit 1; fi
 
-lint: web-lint vet ## Run Biome linting and Go static checks.
+lint: web-lint vet ## Run frontend linting and Go static checks.
 
 vet: web-build ## Run Go's static checks.
 	go vet ./...

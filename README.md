@@ -299,7 +299,7 @@ Run `paperless help` for the complete command list.
 
 ## Development
 
-Building from source requires Go, Bun, the OCR/PDF tools, and Ollama, Bonsai, or an available Apple Foundation Models `fm` command. Node.js is not needed. `go.mod` pins the Go release used for builds, and any Go from 1.21 downloads it automatically; `.bun-version` records the Bun version used in CI. The Makefile is the main development entry point:
+Building from source requires Go, Bun, the OCR/PDF tools, and Ollama, Bonsai, or an available Apple Foundation Models `fm` command. Node.js is not needed. `go.mod` pins the Go release used for builds, and any Go from 1.21 downloads it automatically; `.bun-version` records the Bun version used in CI, which is also the minimum: type checking, linting, and formatting use the tools built into Bun 1.5. The Makefile is the main development entry point:
 
 ```bash
 make help
@@ -337,7 +337,7 @@ make vulncheck
 make check
 ```
 
-`make fmt` formats Go with gofmt and the frontend with Biome. `make fmt-check` and `make lint` are read-only checks; both run in CI and before release builds. Frontend-only commands are `make web-fmt`, `make web-fmt-check`, and `make web-lint`. `make check` runs formatting checks, linting, frontend tests, and the full Go test suite.
+`make fmt` formats Go with gofmt and the frontend with `bun fmt`. `make fmt-check` and `make lint` are read-only checks; both run in CI and before release builds. Frontend-only commands are `make web-fmt`, `make web-fmt-check`, and `make web-lint`. `make check` runs formatting checks, linting, frontend tests, and the full Go test suite.
 
 `make test-ocr` runs the OCR tests that use generated pages, and CI runs them too. They are skipped when Tesseract, Poppler, or qpdf is missing. `make acceptance` also runs the tests that need a real scan, which stay local.
 

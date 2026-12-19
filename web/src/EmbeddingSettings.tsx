@@ -36,10 +36,10 @@ export function EmbeddingSettings({
       try {
         await onRefresh();
       } finally {
-        if (active) timer = setTimeout(refresh, 2500);
+        if (active) timer = setTimeout(() => void refresh(), 2500);
       }
     };
-    timer = setTimeout(refresh, 2500);
+    timer = setTimeout(() => void refresh(), 2500);
     return () => {
       active = false;
       clearTimeout(timer);
