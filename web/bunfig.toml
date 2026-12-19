@@ -1,0 +1,14 @@
+[lint]
+typeAware = true
+
+# Adds accessibility, React and import checks to the default rules.
+[lint.categories]
+correctness = "error"
+
+[lint.rules]
+# Existing components reset local state when the selected document changes.
+"react-hooks/set-state-in-effect" = "off"
+# role="status" is used on purpose for live regions.
+"jsx-a11y/prefer-tag-over-role" = "off"
+# Find label text inside nested elements.
+"jsx-a11y/label-has-associated-control" = ["error", { depth = 3 }]

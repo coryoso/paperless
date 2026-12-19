@@ -8,21 +8,125 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
+  web:
+    name: Frontend
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out the source
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Check formatting
+        run: make web-fmt-check
+
+      - name: Lint
+        run: make web-lint
+
+      - name: Check types and build
+        run: make web-build
+
+      - name: Test
+        run: make web-test
+
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
 
-      - name: Check formatting, lint, build web assets, and test
-        run: make fmt-check lint web-test test-unit
+      - name: Check formatting
+        run: make go-fmt-check
+
+      - name: Vet
+        run: make vet
+
+      - name: Test with the race detector
+        run: make test-race
+
+  macos:
+    name: Go on macOS
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Test
+        run: make test-unit
+
+      - name: Build and start the binary
+        run: |
+          make build
+          bin/paperless version --json
+
+  ocr:
+    name: OCR pipeline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install Tesseract, Poppler, and qpdf
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd poppler-utils qpdf
+
+      # The tests skip when a tool is missing, so fail here instead.
+      - name: Check the OCR tools
+        run: |
+          pdftoppm -v
+          pdfinfo -v
+          qpdf --version
+          tesseract --version
+          tesseract --list-langs | grep -x eng
+          tesseract --list-langs | grep -x osd
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Test the OCR pipeline
+        run: make test-ocr

@@ -4,22 +4,16 @@
   "type": "module",
   "scripts": {
     "dev": "bun --hot ./dev.ts",
-    "build": "tsc --noEmit && bun run ./build.ts",
-    "test": "bun test",
-    "lint": "biome lint --error-on-warnings .",
-    "fmt": "biome format --write .",
-    "fmt:check": "biome format ."
+    "build": "rm -rf ../internal/app/webdist && bun build ./index.html --outdir ../internal/app/webdist --production"
   },
   "dependencies": {
-    "lucide-react": "latest",
-    "react": "latest",
-    "react-dom": "latest"
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.14",
-    "@types/bun": "latest",
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
-    "typescript": "latest"
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0"
   }
 }

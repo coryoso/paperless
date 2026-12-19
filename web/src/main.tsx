@@ -1293,6 +1293,7 @@ function JobDetail({
     setArchiveMode("replace");
     setError("");
     // Keep edits intact while other documents trigger dashboard refreshes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [job.id]);
 
   const approve = async () => {

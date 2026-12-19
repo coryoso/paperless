@@ -11,9 +11,10 @@ class Stream extends EventTarget {
 }
 
 function setup() {
-  const page = Object.assign(new EventTarget(), {
-    visibilityState: "visible" as DocumentVisibilityState,
-  });
+  const visibility: { visibilityState: DocumentVisibilityState } = {
+    visibilityState: "visible",
+  };
+  const page = Object.assign(new EventTarget(), visibility);
   const browser = new EventTarget();
   const refresh = mock(() => {});
   const onUploads = mock(() => {});
@@ -137,10 +138,11 @@ test("retries a failed snapshot even without another SSE event", async () => {
     return 123;
   }) as typeof setTimeout);
   const clear = spyOn(globalThis, "clearTimeout").mockImplementation(() => {});
-  const fetch = mock(async () => {
-    if (fetch.mock.calls.length === 1) throw new Error("Offline");
-    return 2;
-  });
+  const fetch = mock(() =>
+    fetch.mock.calls.length === 1
+      ? Promise.reject(new Error("Offline"))
+      : Promise.resolve(2),
+  );
   const accept = mock((_snapshot: number) => {});
   const failed = mock(() => {});
   const loader = createDashboardLoader(fetch, accept, failed);

@@ -299,7 +299,7 @@ Run `paperless help` for the complete command list.
 
 ## Development
 
-Building from source requires Go, Bun, the OCR/PDF tools, and Ollama, Bonsai, or an available Apple Foundation Models `fm` command. The Makefile is the main development entry point:
+Building from source requires Go, Bun, the OCR/PDF tools, and Ollama, Bonsai, or an available Apple Foundation Models `fm` command. Node.js is not needed. `go.mod` pins the Go release used for builds, and any Go from 1.21 downloads it automatically; `.bun-version` records the Bun version used in CI, which is also the minimum: type checking, linting, and formatting use the tools built into Bun 1.5. The Makefile is the main development entry point:
 
 ```bash
 make help
@@ -331,11 +331,17 @@ make lint
 make test-unit
 make test
 make web-test
+make test-ocr
 make acceptance FILE=/path/to/a/real-scan.pdf
+make vulncheck
 make check
 ```
 
-`make fmt` formats Go with gofmt and the frontend with Biome. `make fmt-check` and `make lint` are read-only checks; both run in CI and before release builds. Frontend-only commands are `make web-fmt`, `make web-fmt-check`, and `make web-lint`. `make check` runs formatting checks, linting, frontend tests, and the full Go test suite.
+`make fmt` formats Go with gofmt and the frontend with `bun fmt`. `make fmt-check` and `make lint` are read-only checks; both run in CI and before release builds. Frontend-only commands are `make web-fmt`, `make web-fmt-check`, and `make web-lint`. `make check` runs formatting checks, linting, frontend tests, and the full Go test suite.
+
+`make test-ocr` runs the OCR tests that use generated pages, and CI runs them too. They are skipped when Tesseract, Poppler, or qpdf is missing. `make acceptance` also runs the tests that need a real scan, which stay local.
+
+`make vulncheck` scans the Go code, the pinned Go release, and the frontend dependencies for known vulnerabilities. CI runs it every Monday, and on changes to dependencies or toolchain versions, so a new advisory does not fail unrelated pull requests. When it reports a Go standard library problem, run `make go-update` to move `go.mod` to the latest patch release.
 
 To check real inference against a running Bonsai 8B server using a synthetic invoice:
 
@@ -363,7 +369,7 @@ The queue is stored in the same SQLite database as the documents, using the embe
 The Paperless repository is the source of truth for releases. Publishing a stable semantic-versioned GitHub release, such as `v1.2.3`, triggers one workflow that:
 
 1. checks formatting and linting, tests the application, builds the web assets from source, and embeds them in native Apple silicon/Intel binaries;
-2. signs the binaries with Developer ID and waits for Apple notarization;
+2. signs the binaries with Developer ID and waits for Apple notarization, or ad-hoc signs them with a warning when no certificate is configured;
 3. verifies the signatures again after packaging and publishes checksums;
 4. updates `Formula/paperless.rb` directly in `coryoso/homebrew`.
 
