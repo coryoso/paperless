@@ -47,7 +47,7 @@ func TestDocumentJSONSurvivesReopenAndResetClearsIt(t *testing.T) {
 	if err := s.Conn().QueryRow(`SELECT block_id FROM embedding_chunks WHERE job_id='doc'`).Scan(&id); err != nil || id != 4 {
 		t.Fatal(id, err)
 	}
-	if err := s.ResetJobForReprocessing(t.Context(), "doc", "new.pdf"); err != nil {
+	if err := s.ResetJobForReprocessing(t.Context(), "doc", "new.pdf", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DocumentBlocks(t.Context(), "doc"); !errors.Is(err, sql.ErrNoRows) {

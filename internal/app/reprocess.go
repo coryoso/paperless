@@ -24,9 +24,6 @@ func (p *Processor) retryJob(ctx context.Context, jobID string) (string, error) 
 	}
 	p.processingMu.Lock()
 	defer p.processingMu.Unlock()
-	if len(p.processingQueue) == cap(p.processingQueue) {
-		return "", errors.New("processing queue is full; try again shortly")
-	}
 	if attempt := p.activeJobs[jobID]; attempt != nil {
 		attempt.cancel()
 		timer := time.NewTimer(5 * time.Second)
@@ -53,58 +50,18 @@ func (p *Processor) retryJob(ctx context.Context, jobID string) (string, error) 
 	if source == "" {
 		return "", errors.New("document has no source file to reprocess")
 	}
-	runID := randomID()
-	inputDir := filepath.Join(p.cfg.Paths.Processing, "uploads", runID)
-	if err := os.MkdirAll(inputDir, 0700); err != nil {
-		return "", err
-	}
-	queued := false
-	defer func() {
-		if !queued {
-			_ = os.RemoveAll(inputDir)
-		}
-	}()
-	inputPath := filepath.Join(inputDir, safeInputName(job.SourceFilename))
-	if err := copyFile(source, inputPath); err != nil {
-		return "", fmt.Errorf("read original document: %w", err)
-	}
-	// Clear generated OCR artifacts so pages from an earlier attempt cannot leak
-	// into the new preview. The raw original and existing archive file are kept.
-
-	if err := func() error {
-		p.blocksMu.Lock()
-		defer p.blocksMu.Unlock()
-		p.pagesMu.Lock()
-		defer p.pagesMu.Unlock()
-		if err := os.RemoveAll(filepath.Join(p.cfg.Paths.Processing, job.ID)); err != nil {
-			return err
-		}
-		if _, err := p.store.Conn().ExecContext(ctx, "DELETE FROM document_pages WHERE job_id=?", job.ID); err != nil {
-			return err
-		}
-		return p.store.ResetJobForReprocessing(ctx, job.ID, inputPath)
-	}(); err != nil {
-		return "", err
-	}
-
-	p.notifyDashboard()
-	scanTime, err := time.Parse(time.RFC3339, job.ScanTimestamp)
+	inputPath, err := p.restoreInput(job, source)
 	if err != nil {
-		scanTime = time.Now()
-	}
-	state := p.runs.create(runID)
-	state.publish(progressEvent("prepare", "queued", "Reprocessing queued; results will return to Review.", 6))
-	select {
-	case p.processingQueue <- processingWork{jobID: job.ID, inputPath: inputPath, scanTime: scanTime, state: state, reprocess: true}:
-		queued = true
-	default:
-		err := errors.New("processing queue is full; try again shortly")
-		_ = p.failJob(context.WithoutCancel(ctx), job.ID, err)
-		state.finish(err)
-		// Keep the new source available for another retry, including jobs without raw copies.
-		queued = true
 		return "", err
 	}
+	runID := randomID()
+	if err := p.resetJob(ctx, job.ID, inputPath, &db.QueuedWork{JobID: job.ID, RunID: runID, Reprocess: true}); err != nil {
+		_ = os.RemoveAll(filepath.Dir(inputPath))
+		return "", err
+	}
+	p.notifyDashboard()
+	p.runs.open(runID, "").publish(progressEvent("prepare", "queued", "Reprocessing queued; results will return to Review.", 6))
+	p.wakeQueue()
 	// A job interrupted before ingestion moved its source can still be in the
 	// watched inbox. Its replacement is now safely queued outside that folder.
 	if inboxSource, err := validateJobArtifact(jobArtifact{path: job.CurrentPath, roots: []string{p.cfg.Paths.Inbox}}); err == nil && inboxSource != "" {
@@ -114,4 +71,35 @@ func (p *Processor) retryJob(ctx context.Context, jobID string) (string, error) 
 	}
 	_ = p.store.Queries.AddEvent(ctx, sqlc.AddEventParams{JobID: job.ID, CreatedAt: db.Now(), Level: "info", Message: "reprocessing requested"})
 	return runID, nil
+}
+
+// restoreInput copies a preserved source into a fresh input folder.
+func (p *Processor) restoreInput(job sqlc.Job, source string) (string, error) {
+	inputDir := filepath.Join(p.cfg.Paths.Processing, "uploads", randomID())
+	if err := os.MkdirAll(inputDir, 0700); err != nil {
+		return "", err
+	}
+	inputPath := filepath.Join(inputDir, safeInputName(job.SourceFilename))
+	if err := copyFile(source, inputPath); err != nil {
+		_ = os.RemoveAll(inputDir)
+		return "", fmt.Errorf("read original document: %w", err)
+	}
+	return inputPath, nil
+}
+
+// resetJob clears generated OCR artifacts so pages from an earlier attempt
+// cannot leak into the new preview. The raw original and existing archive file
+// are kept. When work is set, it replaces the document's queued work.
+func (p *Processor) resetJob(ctx context.Context, jobID, inputPath string, work *db.QueuedWork) error {
+	p.blocksMu.Lock()
+	defer p.blocksMu.Unlock()
+	p.pagesMu.Lock()
+	defer p.pagesMu.Unlock()
+	if err := os.RemoveAll(filepath.Join(p.cfg.Paths.Processing, jobID)); err != nil {
+		return err
+	}
+	if _, err := p.store.Conn().ExecContext(ctx, "DELETE FROM document_pages WHERE job_id=?", jobID); err != nil {
+		return err
+	}
+	return p.store.ResetJobForReprocessing(ctx, jobID, inputPath, work)
 }

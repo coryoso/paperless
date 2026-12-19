@@ -36,7 +36,7 @@ func TestInboxChecksBatchStabilityTogether(t *testing.T) {
 		var scanErr error
 		go func() {
 			defer close(done)
-			count, scanErr = p.queueInboxOnce(t.Context(), p.processingQueue)
+			count, scanErr = p.queueInboxOnce(t.Context())
 		}()
 		synctest.Wait() // The scan has recorded every file and is waiting for stability.
 		if err := os.WriteFile(filepath.Join(cfg.Paths.Inbox, "changing.pdf"), []byte("still being written"), 0600); err != nil {
@@ -53,8 +53,11 @@ func TestInboxChecksBatchStabilityTogether(t *testing.T) {
 			t.Fatalf("batch took %v, want one stability interval", elapsed)
 		}
 		for range count {
-			work := <-p.processingQueue
-			if name := filepath.Base(work.inputPath); name != "stable.pdf" && name != "stable.png" {
+			job, err := p.store.Queries.GetJob(t.Context(), takeQueuedWork(t, p).JobID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name := filepath.Base(job.CurrentPath); name != "stable.pdf" && name != "stable.png" {
 				t.Fatalf("queued unstable file %s", name)
 			}
 		}
@@ -99,7 +102,7 @@ func TestInboxQueueKeepsDiscoveringWithoutDuplicateJobs(t *testing.T) {
 	}
 	checkScan := func(want int) {
 		t.Helper()
-		if count, err := p.queueInboxOnce(ctx, p.processingQueue); err != nil || count != want {
+		if count, err := p.queueInboxOnce(ctx); err != nil || count != want {
 			t.Fatalf("queued %d files, want %d: %v", count, want, err)
 		}
 	}
@@ -109,7 +112,8 @@ func TestInboxQueueKeepsDiscoveringWithoutDuplicateJobs(t *testing.T) {
 	checkScan(4)
 	checkScan(0) // Files still in the inbox must not be queued a second time.
 	done := make(chan struct{})
-	go func() { defer close(done); p.processQueue(ctx, p.processingQueue) }()
+	errs := make(chan error, 1)
+	go func() { defer close(done); errs <- p.processQueue(ctx, true) }()
 	defer func() {
 		cancel()
 		select {
@@ -128,12 +132,14 @@ func TestInboxQueueKeepsDiscoveringWithoutDuplicateJobs(t *testing.T) {
 	writeInput(4)
 	checkScan(1) // Discovery must continue while the original batch is blocked.
 	checkScan(0)
-	close(p.processingQueue)
 	close(release)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("queue did not drain after OCR failures")
+	}
+	if err := <-errs; err != nil {
+		t.Fatal(err)
 	}
 	if peak.Load() != 2 {
 		t.Fatalf("expected peak OCR concurrency 2, got %d", peak.Load())
@@ -150,8 +156,8 @@ func TestInboxQueueKeepsDiscoveringWithoutDuplicateJobs(t *testing.T) {
 			t.Fatalf("job %s did not finish: %s", job.ID, job.Status)
 		}
 	}
-	if len(p.inboxPending) != 0 {
-		t.Fatal("finished jobs still marked pending")
+	if pending, err := p.store.QueuedInputs(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("finished jobs still queued: %v, %v", pending, err)
 	}
 }
 

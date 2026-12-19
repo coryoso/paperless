@@ -29,9 +29,24 @@ func newRunRegistry() *runRegistry {
 	return &runRegistry{runs: map[string]*runState{}}
 }
 
+// open returns an existing run or starts a new history for it. Queued work can
+// outlive the in-memory history when the service restarts.
+func (r *runRegistry) open(id, clientID string) *runState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if state, ok := r.runs[id]; ok {
+		return state
+	}
+	return r.createLocked(id, clientID)
+}
+
 func (r *runRegistry) create(id string, clientID ...string) *runState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.createLocked(id, clientID...)
+}
+
+func (r *runRegistry) createLocked(id string, clientID ...string) *runState {
 	r.pruneLocked()
 	state := &runState{
 		id:          id,
