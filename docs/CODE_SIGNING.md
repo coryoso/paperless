@@ -30,7 +30,7 @@ gh secret set APPLE_NOTARY_KEY_BASE64
 
 Enter the copied value at each prompt, then add the remaining values with `gh secret set SECRET_NAME`.
 
-The workflow publishes unsigned archives with a visible warning until the two certificate secrets are present. After one signed release succeeds, set the repository Actions variable `REQUIRE_APPLE_SIGNING` to `true`; subsequent releases will fail closed instead of publishing unsigned binaries when the certificate is missing.
+Until the two certificate secrets are present, the workflow ad-hoc signs the binaries and publishes them with a visible warning. An ad-hoc signature only lets macOS check that the file is intact; it does not identify the developer and cannot be notarized, and Gatekeeper still blocks a copy downloaded with a browser. After one signed release succeeds, set the repository Actions variable `REQUIRE_APPLE_SIGNING` to `true`; subsequent releases will fail closed instead of publishing ad-hoc signed binaries when the certificate is missing.
 
 Notarization is independent: signed archives are allowed with a warning until all three notary secrets are present. After notarization succeeds, set `REQUIRE_APPLE_NOTARIZATION` to `true` so a release cannot proceed without Apple accepting it.
 
@@ -43,7 +43,10 @@ For every published GitHub release, the workflow:
 3. Imports the certificate into a temporary runner keychain.
 4. Signs every distributed executable with the hardened runtime and a secure timestamp.
 5. Submits the signed universal archive to Apple's notarization service and waits for acceptance.
-6. Packages the signed binaries, publishes checksums, and updates the Homebrew formula.
-7. Deletes temporary certificate, key, and keychain files even when a step fails.
+6. Packages the binaries, extracts the archives, and verifies every signature again. Binaries signed in step 4 must still carry the Developer ID authority and timestamp.
+7. Publishes the archives and checksums, and updates the Homebrew formula for stable releases.
+8. Deletes temporary certificate, key, and keychain files even when a step fails.
+
+Without the certificate secrets, an ad-hoc signature replaces steps 3 to 5. Go adds one only to Apple silicon binaries, so the workflow signs both architectures itself. Step 6 then checks for a valid ad-hoc signature.
 
 Apple does not support stapling a notarization ticket directly to a standalone command-line executable. Gatekeeper retrieves the accepted notarization ticket online when necessary; code signatures can be checked locally with `codesign --verify --strict --verbose=2 /path/to/paperless`.

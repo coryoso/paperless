@@ -9,23 +9,25 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       TAP_REPOSITORY: ${{ github.repository_owner }}/homebrew
     steps:
       - name: Check out the released source
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.release.tag_name }}
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
 
       - name: Validate the release tag
         env:
@@ -82,7 +84,17 @@ jobs:
               echo "Apple signing is required, but the certificate or its password is missing." >&2
               exit 1
             fi
-            echo "::warning::Developer ID secrets are missing; publishing unsigned archives. See docs/CODE_SIGNING.md."
+            echo "::warning::Developer ID secrets are missing; publishing ad-hoc signed archives. See docs/CODE_SIGNING.md."
+            # Go ad-hoc signs only arm64 binaries. Sign all of them so both
+            # architectures carry the same identifier and can be verified.
+            version="${RELEASE_TAG#v}"
+            for binary in \
+              "dist/paperless_${version}_darwin_arm64/paperless" \
+              "dist/paperless_${version}_darwin_amd64/paperless" \
+              "dist/paperless_${version}_darwin_all/paperless-arm64" \
+              "dist/paperless_${version}_darwin_all/paperless-amd64"; do
+              codesign --force --identifier com.coryoso.paperless --sign - "$binary"
+            done
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -103,7 +115,7 @@ jobs:
             https://www.apple.com/certificateauthority/DeveloperIDCA.cer \
             --output "$developer_id_ca_path"
           openssl x509 -inform DER -in "$developer_id_ca_path" -noout -subject | \
-            grep -q 'Developer ID Certification Authority'
+            grep 'Developer ID Certification Authority' >/dev/null
           security create-keychain -p "$keychain_password" "$keychain_path"
           security set-keychain-settings -lut 21600 "$keychain_path"
           security unlock-keychain -p "$keychain_password" "$keychain_path"
@@ -130,7 +142,7 @@ jobs:
                 --sign "$identity" \
                 "$binary" && \
                 codesign --verify --strict --verbose=2 "$binary" && \
-                codesign -dvv "$binary" 2>&1 | grep -q '^Timestamp='; then
+                codesign -dvv "$binary" 2>&1 | grep '^Timestamp=' >/dev/null; then
                 verified=true
                 break
               fi
@@ -155,7 +167,7 @@ jobs:
             "dist/paperless_${version}_darwin_all/paperless-arm64" \
             "dist/paperless_${version}_darwin_all/paperless-amd64"; do
             codesign --verify --strict --verbose=2 "$binary"
-            codesign -dvv "$binary" 2>&1 | grep -q '^Authority=Developer ID Application:'
+            codesign -dvv "$binary" 2>&1 | grep '^Authority=Developer ID Application:' >/dev/null
           done
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
@@ -193,6 +205,7 @@ jobs:
       - name: Package macOS archives
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DEVELOPER_ID_SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
@@ -218,6 +231,13 @@ jobs:
             "$verification_root/paperless_${version}_darwin_all/paperless_${version}_darwin_all/paperless-arm64" \
             "$verification_root/paperless_${version}_darwin_all/paperless_${version}_darwin_all/paperless-amd64"; do
             codesign --verify --strict --verbose=2 "$binary"
+            signature="$(codesign -dvv "$binary" 2>&1)"
+            if [[ "$DEVELOPER_ID_SIGNED" == "true" ]]; then
+              grep -q '^Authority=Developer ID Application:' <<< "$signature"
+              grep -q '^Timestamp=' <<< "$signature"
+            else
+              grep -q '^Signature=adhoc$' <<< "$signature"
+            fi
           done
           cd dist
           shasum -a 256 *.tar.gz > checksums.txt
@@ -230,7 +250,7 @@ jobs:
 
       - name: Check out the Homebrew tap
         if: ${{ !github.event.release.prerelease }}
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: ${{ env.TAP_REPOSITORY }}
           path: homebrew-tap
