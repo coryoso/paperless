@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/png"
 	"io"
 	"log/slog"
 	"math"
@@ -514,7 +513,10 @@ func cleanImage(ctx context.Context, cfg config.Config, inputPath string, output
 	if err != nil {
 		return imageAnalysis{}, err
 	}
-	orientationDegrees := detectOrientation(ctx, inputPath)
+	if photo, analysis, ok := cleanPhoto(ctx, cfg, img); ok {
+		return analysis, savePagePNG(outputPath, photo)
+	}
+	orientationDegrees := uprightRotation(ctx, img, cfg.OCR.Languages)
 	if orientationDegrees != 0 {
 		img = rotateRightAngleImage(img, orientationDegrees)
 	}
@@ -556,15 +558,7 @@ func cleanImage(ctx context.Context, cfg config.Config, inputPath string, output
 	// Record actual cropping, including the initial crop and crop_content=false.
 	analysis.ShouldCrop = cropped
 	analysis.OutputBounds = outImg.Bounds()
-	out, err := os.Create(outputPath)
-	if err != nil {
-		return imageAnalysis{}, err
-	}
-	defer out.Close()
-	if err := png.Encode(out, outImg); err != nil {
-		return imageAnalysis{}, err
-	}
-	return analysis, nil
+	return analysis, savePagePNG(outputPath, outImg)
 }
 
 func analyzeImage(img image.Image, cfg config.Config) imageAnalysis {
@@ -758,45 +752,6 @@ func cropImage(img image.Image, rect image.Rectangle) image.Image {
 	return out
 }
 
-func detectOrientation(ctx context.Context, inputPath string) int {
-	commandImagePath, err := externalReadPath(inputPath)
-	if err != nil {
-		return 0
-	}
-	output, err := commandStdout(ctx, "tesseract", commandImagePath, "stdout", "--psm", "0", "-l", "osd")
-	if err != nil {
-		return 0
-	}
-	return parseOrientation([]byte(output))
-}
-
-func parseOrientation(output []byte) int {
-	fallback := 0
-	for _, line := range strings.Split(string(output), "\n") {
-		line = strings.TrimSpace(line)
-		if value, ok := strings.CutPrefix(line, "Rotate:"); ok {
-			return rightAngleValue(value)
-		}
-		if value, ok := strings.CutPrefix(line, "Orientation in degrees:"); ok {
-			fallback = rightAngleValue(value)
-		}
-	}
-	return fallback
-}
-
-func rightAngleValue(value string) int {
-	switch strings.TrimSpace(value) {
-	case "90":
-		return 90
-	case "180":
-		return 180
-	case "270":
-		return 270
-	default:
-		return 0
-	}
-}
-
 type skewPoint struct {
 	x float64
 	y float64
@@ -910,13 +865,17 @@ func lineFit(points []skewPoint) (float64, float64, bool) {
 }
 
 func bestProjectionAngle(bounds image.Rectangle, points []skewPoint) float64 {
+	return bestProjectionAngleWithin(bounds, points, 3)
+}
+
+func bestProjectionAngleWithin(bounds image.Rectangle, points []skewPoint, limit float64) float64 {
 	if len(points) < 120 {
 		return 0
 	}
 	cx := float64(bounds.Min.X+bounds.Max.X-1) / 2
 	cy := float64(bounds.Min.Y+bounds.Max.Y-1) / 2
 	bestAngle, bestScore := 0.0, math.Inf(-1)
-	for angle := -3.0; angle <= 3.0001; angle += 0.25 {
+	for angle := -limit; angle <= limit+0.0001; angle += 0.25 {
 		score := projectionScore(points, cx, cy, angle, bounds.Dx(), bounds.Dy())
 		if score > bestScore {
 			bestScore = score
@@ -1215,12 +1174,7 @@ func convertImageToPNG(inputPath, outputPath string) error {
 	if err != nil {
 		return err
 	}
-	output, err := os.Create(outputPath)
-	if err != nil {
-		return err
-	}
-	defer output.Close()
-	return png.Encode(output, img)
+	return savePagePNG(outputPath, applyOrientation(img, jpegOrientation(inputPath)))
 }
 
 func clamp(value, min, max int) int {
