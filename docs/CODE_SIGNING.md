@@ -47,14 +47,6 @@ For every published GitHub release, the workflow:
 7. Publishes the archives and checksums, and updates the Homebrew formula for stable releases.
 8. Deletes temporary certificate, key, and keychain files even when a step fails.
 
-If a run fails, re-running it repeats the workflow as it was at the release tag. To use a fixed workflow instead, merge the fix and build the published release again from `main`:
-
-```bash
-gh workflow run release.yml --ref main -f tag=v1.2.3
-```
-
-This replaces the release's archives. Homebrew is updated only when the tag is the latest stable release.
-
 Without the certificate secrets, an ad-hoc signature replaces steps 3 to 5. Go adds one only to Apple silicon binaries, so the workflow signs both architectures itself. Step 6 then checks for a valid ad-hoc signature.
 
 Apple does not support stapling a notarization ticket directly to a standalone command-line executable. Gatekeeper retrieves the accepted notarization ticket online when necessary; code signatures can be checked locally with `codesign --verify --strict --verbose=2 /path/to/paperless`.
