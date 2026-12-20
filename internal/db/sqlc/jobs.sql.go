@@ -94,6 +94,8 @@ const findDuplicateByHash = `-- name: FindDuplicateByHash :one
 SELECT id, source_filename, raw_path, current_path, final_path, text_path, file_hash, text_hash, scan_timestamp, updated_at, status, page_count, summary, classification_json, confidence, physical_original_action, error, duplicate_of, manual_override, input_kind, text_source
 FROM jobs
 WHERE file_hash = ? AND id != ?
+  AND duplicate_of = ''
+  AND status NOT IN ('failed', 'duplicate', 'rejected')
 ORDER BY scan_timestamp ASC
 LIMIT 1
 `
@@ -103,6 +105,8 @@ type FindDuplicateByHashParams struct {
 	ID       string `json:"id"`
 }
 
+// Only a document that is being processed or has a result can stand in for a new
+// copy. duplicate_of also excludes duplicates that have not been moved away yet.
 func (q *Queries) FindDuplicateByHash(ctx context.Context, arg FindDuplicateByHashParams) (Job, error) {
 	row := q.db.QueryRowContext(ctx, findDuplicateByHash, arg.FileHash, arg.ID)
 	var i Job

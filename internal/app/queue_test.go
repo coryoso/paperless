@@ -102,6 +102,10 @@ func TestShutdownKeepsActiveWorkQueued(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertJobStatus(t, p, "active-1234", StatusProcessing)
+		// Every restart restores the input from the raw copy.
+		if inputs, err := filepath.Glob(filepath.Join(p.cfg.Paths.Processing, "*__active-1__*")); err != nil || len(inputs) != 1 {
+			t.Fatalf("want only the current input, got %v, %v", inputs, err)
+		}
 		p = restartProcessor(t, p)
 		ctx, stop = context.WithCancel(t.Context())
 	}

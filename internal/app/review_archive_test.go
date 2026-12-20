@@ -254,7 +254,11 @@ func TestPageSelectionWithArchiveReplacement(t *testing.T) {
 					t.Fatalf("expected failed review: %d %+v", response.Code, job)
 				}
 				assertArchiveContent(t, old, "previous PDF")
+				assertArchiveContent(t, review, "new PDF")
 			} else {
+				if exists(review) {
+					t.Fatal("complete review PDF remains after approval")
+				}
 				if response.Code != http.StatusOK || job.Status != StatusArchived {
 					t.Fatalf("approval: %d %s", response.Code, response.Body.String())
 				}
@@ -266,7 +270,6 @@ func TestPageSelectionWithArchiveReplacement(t *testing.T) {
 					assertArchiveContent(t, old, "previous PDF")
 				}
 			}
-			assertArchiveContent(t, review, "new PDF")
 		})
 	}
 }

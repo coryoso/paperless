@@ -91,3 +91,13 @@ func (s *Store) ResetJobForReprocessing(ctx context.Context, jobID, inputPath st
 	}
 	return tx.Commit()
 }
+
+// InputFailed reports whether processing already failed for this version of an
+// input file and left it in place. The scan timestamp is the file's
+// modification time, so a changed file does not match.
+func (s *Store) InputFailed(ctx context.Context, path, scanTimestamp string) (bool, error) {
+	var failed bool
+	err := s.conn.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM jobs WHERE status='failed' AND current_path=? AND scan_timestamp=?)`, path, scanTimestamp).Scan(&failed)
+	return failed, err
+}

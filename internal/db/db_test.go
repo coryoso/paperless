@@ -194,3 +194,47 @@ func TestConcurrentRawCopiesKeepOneOriginal(t *testing.T) {
 		t.Fatalf("originals=%d duplicates=%d", originals, duplicates)
 	}
 }
+
+func TestFindDuplicateIgnoresUnusableMatches(t *testing.T) {
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "paperless.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	register := func(id string) (string, error) {
+		t.Helper()
+		if err := store.Queries.CreateJob(t.Context(), sqlc.CreateJobParams{ID: id, Status: "received", ScanTimestamp: Now(), UpdatedAt: Now()}); err != nil {
+			t.Fatal(err)
+		}
+		job, err := store.RegisterRawCopy(t.Context(), sqlc.SetRawCopyParams{ID: id, RawPath: id, FileHash: "same-hash", Status: "copying_raw", UpdatedAt: Now()})
+		return job.ID, err
+	}
+	setStatus := func(id, status string) {
+		t.Helper()
+		if _, err := store.Conn().ExecContext(t.Context(), `UPDATE jobs SET status=? WHERE id=?`, status, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if match, err := register("first"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("first matched %q: %v", match, err)
+	}
+	// This copy is already elected as a duplicate, but not yet moved away.
+	if match, err := register("pending-duplicate"); err != nil || match != "first" {
+		t.Fatalf("second matched %q: %v", match, err)
+	}
+	setStatus("first", "failed")
+	if match, err := register("rescan"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("rescan matched %q: %v", match, err)
+	}
+	setStatus("pending-duplicate", "duplicate")
+	setStatus("rescan", "rejected")
+	if match, err := register("after-rejection"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("new file matched %q: %v", match, err)
+	}
+	for _, status := range []string{"copying_raw", "processing", "ocr_complete", "classified", "needs_review", "archived"} {
+		setStatus("after-rejection", status)
+		if match, err := register("copy-" + status); err != nil || match != "after-rejection" {
+			t.Fatalf("copy of %s document matched %q: %v", status, match, err)
+		}
+	}
+}

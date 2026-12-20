@@ -72,9 +72,13 @@ FROM jobs
 WHERE id = ?;
 
 -- name: FindDuplicateByHash :one
+-- Only a document that is being processed or has a result can stand in for a new
+-- copy. duplicate_of also excludes duplicates that have not been moved away yet.
 SELECT *
 FROM jobs
 WHERE file_hash = ? AND id != ?
+  AND duplicate_of = ''
+  AND status NOT IN ('failed', 'duplicate', 'rejected')
 ORDER BY scan_timestamp ASC
 LIMIT 1;
 
