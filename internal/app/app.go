@@ -11,9 +11,11 @@ import (
 	"paperless/internal/config"
 	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
+	"paperless/internal/decide"
 	"paperless/internal/embeddings"
 	"paperless/internal/fm"
 	"paperless/internal/ocr"
+	"paperless/internal/ocria"
 )
 
 type Check struct {
@@ -61,6 +63,22 @@ func Doctor(cfg config.Config) []Check {
 		}
 	} else {
 		checks = append(checks, Check{Name: "ocr.languages", OK: false, Detail: err.Error()})
+	}
+	if cfg.OCR.Engine == config.EngineOCRia {
+		err := ocria.Available(cfg)
+		engineDetail := "OCRia-nano " + ocria.ModelVersion + " installed"
+		if err != nil {
+			engineDetail = err.Error() + "; scans use Tesseract until then"
+		}
+		checks = append(checks, Check{Name: "ocr.engine", OK: err == nil, Detail: engineDetail})
+	}
+	if cfg.Labels.Engine == config.LabelsD1 && cfg.Labels.Endpoint == "" && decide.Supported() {
+		err := decide.Installed(cfg)
+		labelDetail := decide.ModelName + " installed"
+		if err != nil {
+			labelDetail = "optional; " + err.Error()
+		}
+		checks = append(checks, Check{Name: "labels.engine", OK: true, Detail: labelDetail})
 	}
 	if cfg.LLM.Enabled && cfg.LLM.Provider == "ollama" {
 		ollamaOK := ollamaReachable(context.Background(), cfg)

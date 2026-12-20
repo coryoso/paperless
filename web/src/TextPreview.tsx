@@ -200,7 +200,7 @@ function FieldsView({
         .map((group) => (
           <details
             className="consolidated-field"
-            open={group.type === "reference" || group.type === "payment"}
+            open={["reference", "payment", "totals"].includes(group.type)}
             key={group.type}
           >
             <summary>
@@ -208,6 +208,10 @@ function FieldsView({
                 {
                   reference: "References",
                   payment: "Payment",
+                  address: "Addresses & contact",
+                  items: "Items",
+                  totals: "Totals",
+                  footer: "Footer",
                   sender: "Sender source blocks",
                   recipient: "Recipient source blocks",
                   date: "Date source blocks",

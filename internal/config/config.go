@@ -19,6 +19,7 @@ type Config struct {
 	Paths              Paths              `toml:"paths"`
 	Service            Service            `toml:"service"`
 	OCR                OCR                `toml:"ocr"`
+	Labels             Labels             `toml:"labels"`
 	LLM                LLM                `toml:"llm"`
 	Bonsai             Bonsai             `toml:"bonsai"`
 	Setup              Setup              `toml:"setup"`
@@ -57,13 +58,33 @@ type Service struct {
 	FileStabilitySeconds int    `toml:"file_stability_seconds"`
 }
 
+// OCR engines for scanned pages. Embedded PDF text never needs one.
+const (
+	EngineOCRia     = "ocria"
+	EngineTesseract = "tesseract"
+)
+
 type OCR struct {
+	Engine            string   `toml:"engine"`
 	Workers           int      `toml:"workers"`
 	Languages         []string `toml:"languages"`
 	RenderDPI         int      `toml:"render_dpi"`
 	CropContent       bool     `toml:"crop_content"`
 	CropPaddingPixels int      `toml:"crop_padding_pixels"`
 	MinCropConfidence float64  `toml:"min_crop_confidence"`
+}
+
+// Engines that label text blocks as sender, subject, items and so on.
+const (
+	LabelsD1     = "d1"
+	LabelsBonsai = "bonsai"
+)
+
+// Labels choose what labels text blocks. Endpoint optionally names a running
+// llama.cpp server with a decision model; empty uses the installed one.
+type Labels struct {
+	Engine   string `toml:"engine"`
+	Endpoint string `toml:"endpoint"`
 }
 
 type LLM struct {
@@ -96,14 +117,22 @@ type Embeddings struct {
 	TimeoutSeconds int    `toml:"timeout_seconds" json:"-"`
 }
 
-func (e Embeddings) Validate() error {
-	u, err := url.Parse(e.Endpoint)
+// localEndpoint keeps document text on this computer.
+func localEndpoint(name, endpoint string) error {
+	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return fmt.Errorf("embeddings.endpoint must be a local HTTP server URL")
+		return fmt.Errorf("%s must be a local HTTP server URL", name)
 	}
 	ip := net.ParseIP(u.Hostname())
 	if u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return fmt.Errorf("embeddings.endpoint must use localhost or a loopback IP address")
+		return fmt.Errorf("%s must use localhost or a loopback IP address", name)
+	}
+	return nil
+}
+
+func (e Embeddings) Validate() error {
+	if err := localEndpoint("embeddings.endpoint", e.Endpoint); err != nil {
+		return err
 	}
 	if strings.TrimSpace(e.Model) == "" || len(e.Model) > 200 || strings.ContainsAny(e.Model, " \t\r\n") {
 		return fmt.Errorf("embeddings.model must be a model name")
@@ -167,6 +196,7 @@ func Default() Config {
 			FileStabilitySeconds: 10,
 		},
 		OCR: OCR{
+			Engine:            EngineOCRia,
 			Workers:           2,
 			Languages:         []string{"deu", "eng"},
 			RenderDPI:         300,
@@ -174,6 +204,7 @@ func Default() Config {
 			CropPaddingPixels: 30,
 			MinCropConfidence: 0.75,
 		},
+		Labels: Labels{Engine: LabelsD1},
 		LLM: LLM{
 			Provider:        "ollama",
 			Endpoint:        "http://localhost:11434",
@@ -245,6 +276,25 @@ func (c Config) Resolve() (Config, error) {
 	}
 	if c.Service.FileStabilitySeconds == 0 {
 		c.Service.FileStabilitySeconds = 10
+	}
+	c.OCR.Engine = strings.ToLower(strings.TrimSpace(c.OCR.Engine))
+	if c.OCR.Engine == "" {
+		c.OCR.Engine = EngineOCRia
+	}
+	if c.OCR.Engine != EngineOCRia && c.OCR.Engine != EngineTesseract {
+		return Config{}, fmt.Errorf("ocr.engine must be ocria or tesseract")
+	}
+	c.Labels.Engine = strings.ToLower(strings.TrimSpace(c.Labels.Engine))
+	if c.Labels.Engine == "" {
+		c.Labels.Engine = LabelsD1
+	}
+	if c.Labels.Engine != LabelsD1 && c.Labels.Engine != LabelsBonsai {
+		return Config{}, fmt.Errorf("labels.engine must be d1 or bonsai")
+	}
+	if c.Labels.Endpoint != "" {
+		if err := localEndpoint("labels.endpoint", c.Labels.Endpoint); err != nil {
+			return Config{}, err
+		}
 	}
 	if c.OCR.RenderDPI == 0 {
 		c.OCR.RenderDPI = 300

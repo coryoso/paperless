@@ -29,6 +29,8 @@ import (
 	"paperless/internal/config"
 	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
+	"paperless/internal/decide"
+	"paperless/internal/ocria"
 	"paperless/internal/progress"
 )
 
@@ -91,6 +93,11 @@ type dashboardSettings struct {
 	ScannerShareReady   bool   `json:"scanner_share_ready"`
 	Model               string `json:"model"`
 	ModelProvider       string `json:"model_provider"`
+	OCREngine           string `json:"ocr_engine"`
+	OCRInstalled        bool   `json:"ocr_installed"`
+	LabelsEngine        string `json:"labels_engine"`
+	LabelsInstalled     bool   `json:"labels_installed"`
+	LabelsSupported     bool   `json:"labels_supported"`
 	ModelEnabled        bool   `json:"model_enabled"`
 }
 
@@ -262,6 +269,9 @@ func (p *Processor) handler() http.Handler {
 	mux.HandleFunc("POST /api/setup/model", p.handleModelSetupAPI)
 	mux.HandleFunc("POST /api/setup/progress", p.handleSetupProgressAPI)
 	mux.HandleFunc("POST /api/setup/bonsai/install", p.handleBonsaiInstallAPI)
+	mux.HandleFunc("POST /api/setup/ocr", p.handleOCREngineAPI)
+	mux.HandleFunc("POST /api/setup/labels/install", p.handleLabelsInstallAPI)
+	mux.HandleFunc("POST /api/setup/ocr/install", p.handleOCRInstallAPI)
 	mux.HandleFunc("POST /api/setup/open-sharing-settings", p.handleOpenSharingSettingsAPI)
 	mux.HandleFunc("GET /files/{jobID}/{kind}", p.handleJobFile)
 	mux.HandleFunc("GET /files/{jobID}/pages/{page}/cleaned", p.handleJobPageImage)
@@ -341,6 +351,11 @@ func (p *Processor) handleDashboardAPI(w http.ResponseWriter, r *http.Request) {
 			ScannerShareReady:   share.Shared,
 			Model:               p.cfg.ModelName(),
 			ModelProvider:       p.cfg.LLM.Provider,
+			OCREngine:           p.cfg.OCR.Engine,
+			OCRInstalled:        ocria.Available(p.cfg) == nil,
+			LabelsEngine:        p.cfg.Labels.Engine,
+			LabelsInstalled:     decide.Available(p.cfg) == nil,
+			LabelsSupported:     decide.Supported(),
 			ModelEnabled:        p.cfg.LLM.Enabled,
 		},
 		Stats:      calculateDashboardStats(reviews, all),

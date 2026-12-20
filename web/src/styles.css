@@ -1025,6 +1025,27 @@ button:disabled {
 .cluster-box[data-block-type="sender"] .cluster-number {
   background: #7847a3;
 }
+.cluster-box[data-block-type="subject"] {
+  border-color: #b3261e;
+}
+.cluster-box[data-block-type="subject"] .cluster-number {
+  background: #b3261e;
+}
+.cluster-box:is(
+  [data-block-type="text"],
+  [data-block-type="footer"],
+  [data-block-type="address"]
+) {
+  border-color: #5f6670;
+}
+.cluster-box:is(
+    [data-block-type="text"],
+    [data-block-type="footer"],
+    [data-block-type="address"]
+  )
+  .cluster-number {
+  background: #5f6670;
+}
 
 .queue-row-progress {
   height: 4px;

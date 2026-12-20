@@ -15,6 +15,8 @@ import (
 	"paperless/internal/app"
 	"paperless/internal/buildinfo"
 	"paperless/internal/config"
+	"paperless/internal/decide"
+	"paperless/internal/ocria"
 )
 
 func main() {
@@ -138,6 +140,24 @@ func run(args []string) error {
 			return errors.New("one or more checks failed")
 		}
 		return nil
+	case "ocr":
+		if len(commandArgs) != 1 || commandArgs[0] != "install" {
+			return errors.New("usage: paperless ocr install")
+		}
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			return err
+		}
+		return ocria.Install(context.Background(), cfg, func(message string) { fmt.Println(message) })
+	case "labels":
+		if len(commandArgs) != 1 || commandArgs[0] != "install" {
+			return errors.New("usage: paperless labels install")
+		}
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			return err
+		}
+		return decide.Install(context.Background(), cfg, func(message string) { fmt.Println(message) })
 	case "backup":
 		cfg, err := config.Load(*configPath)
 		if err != nil {
@@ -242,6 +262,8 @@ Usage:
   paperless [--config path] configure [--force] [--base path] [--inbox path] [--archive path] [--state-dir path] [--port number] [--llm-provider ollama|bonsai|fm]
   paperless [--config path] init [--skip-install]
   paperless [--config path] doctor
+  paperless [--config path] ocr install
+  paperless [--config path] labels install
   paperless [--config path] backup
   paperless [--config path] url
   paperless [--config path] process-once

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -82,20 +83,24 @@ func (p *Processor) handleClassifyBlocksAPI(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(p.cfg.LLM.TimeoutSeconds)*time.Second)
 	defer cancel()
-	labels, err := classify.LabelOCRBlocks(ctx, p.cfg, candidate.Blocks)
-	if err != nil {
-		writeAPIError(w, err, 502)
-		return
-	}
-	for i, label := range labels {
-		candidate.Blocks[i].Type = label.Type
-		candidate.Blocks[i].Representation = label.Representation
+	for i := range candidate.Blocks {
+		candidate.Blocks[i].Type = ""
 	}
 	candidate.Unified, err = classify.UnifyDocument(ctx, p.cfg, candidate)
 	if err != nil {
 		writeAPIError(w, err, 502)
 		return
 	}
+	labels, err := classify.LabelBlocks(ctx, p.cfg, candidate)
+	if errors.Is(err, classify.ErrNoLabels) {
+		// An explicit request may use Bonsai while another model files documents.
+		labels, err = classify.LabelOCRBlocks(ctx, p.cfg, candidate.Blocks)
+	}
+	if err != nil {
+		writeAPIError(w, err, 502)
+		return
+	}
+	classify.ApplyLabels(&candidate, labels)
 	// Reject stale inference after reprocessing or a saved document change.
 	p.blocksMu.Lock()
 	defer p.blocksMu.Unlock()

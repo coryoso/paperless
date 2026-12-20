@@ -104,16 +104,19 @@ func ProcessWithProgress(ctx context.Context, cfg config.Config, inputPath strin
 		return Result{}, errors.New("no pages rendered for OCR")
 	}
 	reporter.Info("ocr", "render", fmt.Sprintf("Rendered %d page(s).", len(rendered)), len(rendered), len(rendered), 22)
-	reporter.Info("ocr", "languages", "Checking Tesseract language data.", 0, 0, 24)
-	languages, missing, err := ResolveLanguages(ctx, cfg.OCR.Languages)
-	if err != nil {
-		return Result{}, err
-	}
 	var warnings []string
-	if len(missing) > 0 {
-		message := "missing Tesseract language data: " + strings.Join(missing, ", ")
+	engine, fallbackReason := Engine(cfg)
+	if fallbackReason != "" {
+		message := "Using Tesseract: " + fallbackReason
 		warnings = append(warnings, message)
-		reporter.Warn("ocr", "languages", message, 0, 0, 26)
+		reporter.Warn("ocr", "engine", message, 0, 0, 23)
+	}
+	languages := ""
+	if engine == config.EngineTesseract {
+		languages, warnings, err = tesseractLanguages(ctx, cfg, warnings, reporter)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 
 	cleanedDir := filepath.Join(workDir, "cleaned")
@@ -167,7 +170,30 @@ func ProcessWithProgress(ctx context.Context, cfg config.Config, inputPath strin
 			analysis.OutputBounds = bounds
 		}
 		base := filepath.Join(ocrDir, fmt.Sprintf("page-%04d", index+1))
-		if err := runTesseract(ctx, languages, cleanedPath, base, cfg.OCR.RenderDPI, reporter, page, len(rendered), pageBaseUnit+1, totalWorkUnits); err != nil {
+		if engine == config.EngineOCRia {
+			reporter.Info("ocr", "ocria", fmt.Sprintf("Reading page %d of %d with OCRia.", page, len(rendered)), page, len(rendered), progress.PercentRange(30, 76, pageBaseUnit+1, totalWorkUnits))
+			err := runOCRia(ctx, cfg, cleanedPath, base, cfg.OCR.RenderDPI)
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			if err != nil {
+				// One unreadable page must not stop the document or mix engines on
+				// the pages that follow without saying so.
+				message := fmt.Sprintf("Page %d was read with Tesseract instead: %v", page, err)
+				warnings = append(warnings, message)
+				reporter.Warn("ocr", "engine", message, page, len(rendered), 0)
+				removeStaleOutputs(base)
+				if languages == "" {
+					if languages, warnings, err = tesseractLanguages(ctx, cfg, warnings, reporter); err != nil {
+						return Result{}, err
+					}
+				}
+				if err := runTesseract(ctx, languages, cleanedPath, base, cfg.OCR.RenderDPI, reporter, page, len(rendered), pageBaseUnit+1, totalWorkUnits); err != nil {
+					return Result{}, err
+				}
+			}
+			reporter.Info("ocr", "ocria", fmt.Sprintf("Finished page %d of %d.", page, len(rendered)), page, len(rendered), progress.PercentRange(30, 76, pageBaseUnit+4, totalWorkUnits))
+		} else if err := runTesseract(ctx, languages, cleanedPath, base, cfg.OCR.RenderDPI, reporter, page, len(rendered), pageBaseUnit+1, totalWorkUnits); err != nil {
 			return Result{}, err
 		}
 		textPath := base + ".txt"
@@ -216,6 +242,20 @@ func ProcessWithProgress(ctx context.Context, cfg config.Config, inputPath strin
 		Pages:         pages,
 		Warnings:      warnings,
 	}, nil
+}
+
+func tesseractLanguages(ctx context.Context, cfg config.Config, warnings []string, reporter progress.Reporter) (string, []string, error) {
+	reporter.Info("ocr", "languages", "Checking Tesseract language data.", 0, 0, 24)
+	languages, missing, err := ResolveLanguages(ctx, cfg.OCR.Languages)
+	if err != nil {
+		return "", warnings, err
+	}
+	if len(missing) > 0 {
+		message := "missing Tesseract language data: " + strings.Join(missing, ", ")
+		warnings = append(warnings, message)
+		reporter.Warn("ocr", "languages", message, 0, 0, 26)
+	}
+	return languages, warnings, nil
 }
 
 type nativePDFProfile struct {

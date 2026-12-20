@@ -415,10 +415,12 @@ func classificationJSONSchema(folders []string) map[string]any {
 		"properties": map[string]any{
 			"sender": map[string]any{
 				"type":        "string",
+				"maxLength":   120,
 				"description": "Short sender, merchant, authority, or company name grounded in the OCR text. Empty string if not grounded.",
 			},
 			"recipient": map[string]any{
 				"type":        "string",
+				"maxLength":   120,
 				"description": "Short addressee or receiver name grounded in the OCR text. Empty string if no receiver is visible.",
 			},
 			"recipient_type": map[string]any{
@@ -427,13 +429,15 @@ func classificationJSONSchema(folders []string) map[string]any {
 				"description": "Receiver class. Multiple names can be a private household or business partners: use company for a jointly addressed business, household for private couples/families, and person for an individual. Decide from the document's context, not the name separator alone.",
 			},
 			"recipient_scope":    map[string]any{"type": "string", "enum": RecipientScopes, "description": "Recipient capacity, separate from the sender and document topic. Personal tax correspondence stays personal; distinguish a sole proprietor from a GbR."},
-			"recipient_evidence": stringSchema("Short exact quote identifying the addressee and their capacity. Empty when unknown."),
+			"recipient_evidence": boundedString("Short exact quote identifying the addressee and their capacity. Empty when unknown.", 200),
 			"document_date": map[string]any{
 				"type":        "string",
+				"maxLength":   10,
 				"description": "Document date in YYYY-MM-DD. Use empty string if no document date is grounded in OCR.",
 			},
 			"summary": map[string]any{
 				"type":        "string",
+				"maxLength":   400,
 				"description": "Short factual summary of what the document is about.",
 			},
 			"suggested_folder": map[string]any{
@@ -443,6 +447,7 @@ func classificationJSONSchema(folders []string) map[string]any {
 			},
 			"suggested_filename": map[string]any{
 				"type":        "string",
+				"maxLength":   160,
 				"description": "Lowercase filename in the form YYYY-MM-DD__sender__subject.pdf. Use ASCII-ish text and no spaces.",
 			},
 			"physical_original_action": map[string]any{
@@ -460,7 +465,7 @@ func classificationJSONSchema(folders []string) map[string]any {
 				"type":        "array",
 				"maxItems":    8,
 				"description": "Short grounded reasons for the classification and routing.",
-				"items":       stringSchema("One short grounded reason."),
+				"items":       boundedString("One short grounded reason.", 200),
 			},
 			"sensitive": map[string]any{
 				"type":        "boolean",
@@ -482,7 +487,7 @@ func classificationJSONSchema(folders []string) map[string]any {
 							"maximum":     1,
 							"description": "Confidence for this folder from 0.0 to 1.0.",
 						},
-						"reason": stringSchema("Short reason why this folder fits."),
+						"reason": boundedString("Short reason why this folder fits.", 200),
 					},
 				},
 			},
@@ -1122,4 +1127,12 @@ func mustJSON(value any) string {
 
 func SafePDFName(name string) string {
 	return Slug(strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))) + ".pdf"
+}
+
+// boundedString keeps free text short. Without a limit a local model can repeat
+// itself until its output is cut off, which loses the whole classification.
+func boundedString(description string, length int) map[string]any {
+	schema := stringSchema(description)
+	schema["maxLength"] = length
+	return schema
 }
