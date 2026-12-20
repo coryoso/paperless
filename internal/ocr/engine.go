@@ -92,7 +92,7 @@ func runOCRia(ctx context.Context, cfg config.Config, imagePath, outputBase stri
 	if err != nil {
 		return fmt.Errorf("OCRia wrote no result: %w", err)
 	}
-	img, err := readPDFImage(imagePath)
+	img, err := compactPDFImage(imagePath)
 	if err != nil {
 		return err
 	}

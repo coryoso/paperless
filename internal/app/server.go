@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -789,14 +791,34 @@ func imageDimensions(filePath string) (int, int, error) {
 }
 
 func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {
-	if filePath == "" {
+	serveTaggedFile(w, r, filePath, "")
+}
+
+// serveTaggedFile lets browsers keep a copy but makes them ask for a newer one
+// every time. The same address serves other content after page edits or another
+// OCR run, so an empty tag is replaced by a hash of the bytes being sent. File
+// times are left out: an older file can replace a newer one.
+func serveTaggedFile(w http.ResponseWriter, r *http.Request, filePath, tag string) {
+	file, err := os.Open(filePath)
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	if _, err := os.Stat(filePath); err != nil {
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
 		http.NotFound(w, r)
 		return
 	}
+	if tag == "" {
+		hash := sha256.New()
+		if _, err := io.Copy(hash, file); err != nil {
+			http.Error(w, "file could not be read", http.StatusInternalServerError)
+			return
+		}
+		tag = `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
+	}
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Cache-Control", "private, no-cache")
 	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(filePath)))
 	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
@@ -804,7 +826,7 @@ func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {
 	// Browsers' built-in PDF viewers can fail under the app's resource policy.
 	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 	w.Header().Set("Content-Disposition", "inline; filename=\""+strings.ReplaceAll(filepath.Base(filePath), "\"", "")+"\"")
-	http.ServeFile(w, r, filePath)
+	http.ServeContent(w, r, "", time.Time{}, file)
 }
 
 func handleWebAsset(w http.ResponseWriter, r *http.Request) {

@@ -1100,6 +1100,10 @@ func runTesseract(ctx context.Context, languages string, imagePath string, outpu
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("tesseract output failed: %w: %s", err, strings.TrimSpace(string(output)))
 	}
+	// The larger PDF is complete as well, so a failure here only costs space.
+	if err := compactPagePDF(ctx, outputBase+".pdf", imagePath); err != nil && ctx.Err() == nil {
+		slog.Warn("Could not shrink the page image in the searchable PDF", "page", page, "error", err)
+	}
 	reporter.Info("ocr", "tesseract", fmt.Sprintf("Finished recognition and all outputs for page %d of %d.", page, totalPages), page, totalPages, progress.PercentRange(30, 76, completedUnits+3, totalUnits))
 	return nil
 }
