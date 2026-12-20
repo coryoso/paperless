@@ -366,7 +366,9 @@ The queue is stored in the same SQLite database as the documents, using the embe
 
 ## Releases and the Homebrew tap
 
-The Paperless repository is the source of truth for releases. Publishing a stable semantic-versioned GitHub release, such as `v1.2.3`, triggers one workflow that:
+The Paperless repository is the source of truth for releases. Every merge to `main` updates a draft on the [Releases page](https://github.com/coryoso/paperless/releases) with the next version and its release notes. To release, open the draft, check it, and publish it.
+
+Publishing a stable semantic-versioned GitHub release, such as `v1.2.3`, triggers one workflow that:
 
 1. checks formatting and linting, tests the application, builds the web assets from source, and embeds them in native Apple silicon/Intel binaries;
 2. signs the binaries with Developer ID and waits for Apple notarization, or ad-hoc signs them with a warning when no certificate is configured;
@@ -377,9 +379,21 @@ Prereleases receive downloadable artifacts but do not update Homebrew. The tap c
 
 The dashboard header shows the running version; **Settings → About Paperless** also shows its commit and build time. Every release archive includes a `build.json` manifest with the same metadata embedded in the binary. Use `paperless version` for the version or `paperless version --json` for the manifest. Local `make build` builds use `dev`, the current Git commit, and the UTC build time; override these with `VERSION`, `COMMIT`, and `BUILT_AT` when building a release manually. Direct `go build` builds default to `dev` with unrecorded commit and build time.
 
-GitHub's **Generate release notes** uses [.github/release.yml](.github/release.yml) to group merged pull requests into **Features** (`enhancement` label), **Fixes** (`bug` label), and **Miscellaneous** (everything else, including unlabeled PRs).
+The [Release Drafter workflow](.github/workflows/release-drafter.yml) maintains the draft. It creates no tag and builds nothing; GitHub creates the tag from `main` when the draft is published. Features and breaking changes raise the minor version while Paperless is below 1.0, and everything else raises the patch version. Label a pull request `major` or `minor` to force a larger bump. Publish from the Releases page, because releases published by a workflow with the default `GITHUB_TOKEN` do not start the release workflow.
 
-The [PR labeling workflow](.github/workflows/pr-labels.yml) automatically syncs these labels from conventional PR titles when a PR is opened, edited, reopened, or closed: `feat: ...` and `feat(scope): ...` get `enhancement`; `fix: ...` and `fix(scope): ...` get `bug`. Breaking-change prefixes such as `feat!: ...` and `fix(scope)!: ...` work too. Other prefixes go under Miscellaneous. The workflow manages both category labels, removing stale ones after title changes while preserving unrelated labels. Wait for it to finish before generating release notes.
+Drafts and GitHub's **Generate release notes** button produce the same notes, grouped by pull request label in [.github/release.yml](.github/release.yml). The [pull request workflow](.github/workflows/pull-request.yml) sets those labels from the pull request title and rejects titles that fit no category:
+
+| Title | Label | Section |
+| --- | --- | --- |
+| `feat!: ...`, or any type with `!` | `breaking` | 💥 Breaking Changes |
+| `feat: ...` | `feature` | 🚀 Features |
+| `fix: ...` | `fix` | 🐛 Bug Fixes |
+| `perf: ...` | `performance` | ⚡ Performance |
+| `chore(deps): ...`, `build(deps): ...` | `dependencies` | ⬆️ Dependencies |
+| `docs: ...` | `documentation` | 📚 Documentation |
+| `chore`, `ci`, `build`, `refactor`, `test`, `style`, `revert` | `maintenance` | 🧰 Maintenance |
+
+Scopes such as `feat(web): ...` work with every type. Label a pull request `skip-changelog` to leave it out of the notes. The version rules and label patterns are in [.github/release-drafter.yml](.github/release-drafter.yml); keep its sections in sync with `.github/release.yml`.
 
 Document categories have been removed from extraction schemas, review controls,
 SQLite routing examples and learned routing keys. Routing uses sender, recipient,

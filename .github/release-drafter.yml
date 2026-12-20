@@ -1,0 +1,107 @@
+# Release Drafter v7 configuration, shared by all three actions:
+#   - autolabeler  (.github/workflows/pull-request.yml) labels PRs by title and branch
+#   - check-pr     (.github/workflows/pull-request.yml) fails PRs that match no release category
+#   - drafter      (.github/workflows/release-drafter.yml) keeps the draft release up to date
+#
+# PR titles follow Conventional Commits (feat:, fix:, chore(web):, feat!: ...).
+# The PR title becomes the changelog entry, so squash-merge PRs.
+
+name-template: 'v$RESOLVED_VERSION'
+tag-template: 'v$RESOLVED_VERSION'
+tag-prefix: 'v'
+
+# ---------------------------------------------------------------------------
+# Autolabeler
+# ---------------------------------------------------------------------------
+sync-labels: true
+autolabeler:
+  - labels: ['breaking']
+    title: ['/^[a-z]+(\([^)]*\))?!:/']
+    body: ['/BREAKING[ -]CHANGE/']
+  - labels: ['feature']
+    title: ['/^feat(\([^)]*\))?!?:/']
+    branch: ['/^feat(ure)?\/.+/']
+  - labels: ['fix']
+    title: ['/^fix(\([^)]*\))?!?:/']
+    branch: ['/^(bug)?fix\/.+/']
+  - labels: ['performance']
+    title: ['/^perf(\([^)]*\))?!?:/']
+  - labels: ['documentation']
+    title: ['/^docs(\([^)]*\))?!?:/']
+  - labels: ['dependencies']
+    title: ['/^(build|chore)\(deps(-dev)?\)!?:/', '/^Bump /']
+    branch: ['/^(dependabot|renovate)\/.+/']
+  - labels: ['maintenance']
+    title: ['/^(chore|ci|build|refactor|test|style|revert)(\([^)]*\))?!?:/']
+
+# ---------------------------------------------------------------------------
+# Categories: changelog sections + version resolution
+# Keep the sections in sync with .github/release.yml.
+# ---------------------------------------------------------------------------
+categories:
+  - type: 'pre-exclude'
+    when:
+      label: 'skip-changelog'
+
+  - title: '💥 Breaking Changes'
+    # Before 1.0, breaking changes only bump the minor version. Change this to
+    # 'major' after releasing v1.0.0 (label a PR `major` to draft that release).
+    semver-increment: 'minor'
+    exclusive: true
+    when:
+      - conventional:
+          breaking: true
+      - label: 'breaking'
+  - title: '🚀 Features'
+    semver-increment: 'minor'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'feat'
+      - label: 'feature'
+  - title: '🐛 Bug Fixes'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'fix'
+      - label: 'fix'
+  - title: '⚡ Performance'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'perf'
+      - label: 'performance'
+  - title: '⬆️ Dependencies'
+    exclusive: true
+    when:
+      - label: 'dependencies'
+  - title: '📚 Documentation'
+    exclusive: true
+    when:
+      - conventional:
+          type: 'docs'
+      - label: 'documentation'
+  - title: '🧰 Maintenance'
+    exclusive: true
+    when:
+      - conventional:
+          types: ['chore', 'ci', 'build', 'refactor', 'test', 'style', 'revert']
+      - label: 'maintenance'
+  - title: '📦 Other Changes'
+
+  # Manual overrides, then patch as the fallback
+  - type: 'version-resolver'
+    semver-increment: 'major'
+    when:
+      label: 'major'
+  - type: 'version-resolver'
+    semver-increment: 'minor'
+    when:
+      label: 'minor'
+  - type: 'version-resolver'
+    semver-increment: 'patch'
+
+# Placeholder only: the workflow replaces the body with GitHub's generated
+# notes, which are grouped by .github/release.yml.
+template: |
+  $CHANGES
