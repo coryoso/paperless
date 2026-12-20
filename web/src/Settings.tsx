@@ -152,8 +152,8 @@ export function Settings({
       ref={layout}
       aria-labelledby="settings-title"
     >
-      <header className="setup-title">
-        {section && (
+      {section ? (
+        <header className="setup-title">
           <button
             type="button"
             className="icon-text-button settings-back"
@@ -163,14 +163,17 @@ export function Settings({
               setSection(null);
             }}
           >
-            <ArrowLeft /> Back to setup
+            <ArrowLeft /> Back to settings
           </button>
-        )}
-        <span className="eyebrow">{section ? "Setup" : "Your Paperless"}</span>
-        <h1 id="settings-title" tabIndex={-1} ref={heading}>
-          {section ? titles[section] : "Setup overview"}
+          <h1 id="settings-title" tabIndex={-1} ref={heading}>
+            {titles[section]}
+          </h1>
+        </header>
+      ) : (
+        <h1 id="settings-title" className="sr-only">
+          Settings
         </h1>
-      </header>
+      )}
       {!section && (
         <div className="settings-grid">
           <SettingsCard
