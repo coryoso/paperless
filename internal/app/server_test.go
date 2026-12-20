@@ -481,11 +481,14 @@ func TestCandidateFoldersKeepsReceiptDestinationAheadOfTaxTerms(t *testing.T) {
 }
 
 func TestEmbeddedReactAppIsServed(t *testing.T) {
-	request := httptest.NewRequest(http.MethodGet, "/", nil)
-	recorder := httptest.NewRecorder()
-	handleWebAsset(recorder, request)
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `<div id="root"></div>`) {
-		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	// Reloading a nested address must load the same app and find its assets.
+	for _, path := range []string{"/", "/processing/job-1234"} {
+		recorder := httptest.NewRecorder()
+		handleWebAsset(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		body := recorder.Body.String()
+		if recorder.Code != http.StatusOK || !strings.Contains(body, `<div id="root"></div>`) || !strings.Contains(body, `src="/index-`) {
+			t.Fatalf("%s: status = %d, body = %s", path, recorder.Code, body)
+		}
 	}
 }
 

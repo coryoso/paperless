@@ -36,6 +36,15 @@ type QueuedWork struct {
 	Reprocess bool   `json:"reprocess,omitempty"`
 }
 
+// Run identifies the processing run in progress updates. Inbox work has no run ID
+// of its own and uses the document's.
+func (w QueuedWork) Run() string {
+	if w.RunID == "" {
+		return w.JobID
+	}
+	return w.RunID
+}
+
 func newProcessingQueue(conn *sql.DB) *goqite.Queue {
 	return goqite.New(goqite.NewOpts{DB: conn, Name: processingQueue, MaxReceive: maxWorkAttempts, Timeout: WorkLease})
 }

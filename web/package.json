@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --hot ./dev.ts",
-    "build": "rm -rf ../internal/app/webdist && bun build ./index.html --outdir ../internal/app/webdist --production"
+    "build": "rm -rf ../internal/app/webdist && bun build ./index.html --outdir ../internal/app/webdist --production --public-path=/"
   },
   "dependencies": {
     "lucide-react": "^1.94.0",

@@ -44,6 +44,7 @@ import { Settings } from "./Settings";
 import type {
   Dashboard,
   Job,
+  JobProgress,
   OCRPage,
   ProgressEvent,
   RecipientProfile,
@@ -57,12 +58,12 @@ import {
 import {
   mergeUploadProgress,
   reconcileUpload,
+  jobTask,
   type UploadTask,
-  type UploadTaskState,
 } from "./upload-progress";
+import { parseRoute, routePath, type Route, type View } from "./route";
 import "./styles.css";
 
-type View = "overview" | "processing" | "review" | "documents" | "settings";
 type PreviewMode = "pdf" | "overlay" | "text";
 const emptyDashboard: Dashboard = {
   database_backup: { directory: "", latest: "", count: 0, available: false },
@@ -90,9 +91,14 @@ function App() {
   const [dashboard, setDashboard] = useState(emptyDashboard);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [view, setView] = useState<View>("overview");
-  const [selectedID, setSelectedID] = useState("");
-  const [selectedUploadID, setSelectedUploadID] = useState("");
+  const [route, setRoute] = useState(() =>
+    parseRoute(window.location.pathname),
+  );
+  // Switching views returns to the document that was last open there.
+  const lastOpened = useRef({ processing: "", document: "" });
+  const [liveProgress, setLiveProgress] = useState<
+    Record<string, ProgressEvent[]>
+  >({});
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const loader = useMemo(
     () =>
@@ -105,14 +111,6 @@ function App() {
             current.map((item) => reconcileUpload(item, next.all_jobs)),
           );
           setLoading(false);
-          if (next.settings.setup_required) setView("settings");
-          setSelectedID(
-            (current) =>
-              current ||
-              next.review_jobs[0]?.id ||
-              next.recent_jobs[0]?.id ||
-              "",
-          );
         },
         (reason) => {
           setError(errorMessage(reason));
@@ -122,8 +120,48 @@ function App() {
     [],
   );
   const load = loader.load;
+  const setupRequired = dashboard.settings.setup_required;
+  const view: View = !loading && setupRequired ? "settings" : route.view;
+
+  const navigate = useCallback((next: Route, replace = false) => {
+    const path = routePath(next);
+    if (path !== window.location.pathname) {
+      if (replace) window.history.replaceState(null, "", path);
+      else window.history.pushState(null, "", path);
+    }
+    setRoute(next);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => setRoute(parseRoute(window.location.pathname));
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (route.view === "processing") lastOpened.current.processing = route.id;
+    if (route.view === "review" || route.view === "documents")
+      lastOpened.current.document = route.id;
+  }, [route]);
+
+  const openView = (next: View) =>
+    navigate({
+      view: next,
+      id:
+        next === "processing"
+          ? lastOpened.current.processing
+          : next === "review" || next === "documents"
+            ? lastOpened.current.document
+            : "",
+    });
 
   const onUploads = useCallback((snapshots: UploadProgress[]) => {
+    setLiveProgress((current) => ({
+      ...current,
+      ...Object.fromEntries(
+        snapshots.map((snapshot) => [snapshot.run_id, snapshot.events]),
+      ),
+    }));
     setUploads((current) =>
       current.map((item) => mergeUploadProgress(item, snapshots)),
     );
@@ -162,10 +200,7 @@ function App() {
   );
 
   const startUpload = useCallback(
-    async (file: File) => {
-      const id =
-        globalThis.crypto?.randomUUID?.() ??
-        `upload-${Date.now()}-${Math.random()}`;
+    async (file: File, id: string) => {
       const initialEvent: ProgressEvent = {
         at: new Date().toISOString(),
         level: "info",
@@ -189,7 +224,6 @@ function App() {
         },
         ...current,
       ]);
-      setSelectedUploadID(id);
 
       try {
         const { run_id, job_id } = await api.upload(file, id);
@@ -240,32 +274,56 @@ function App() {
       },
       ...current.filter((item) => item.jobID !== job.id),
     ]);
-    setSelectedUploadID(run_id);
-    setView("processing");
+    navigate({ view: "processing", id: job_id });
     await load();
   };
 
   const enqueueFiles = useCallback(
     (files: File[]) => {
-      files.forEach((file) => void startUpload(file));
-      setView("processing");
+      let id = "";
+      for (const file of files) {
+        id =
+          globalThis.crypto?.randomUUID?.() ??
+          `upload-${Date.now()}-${Math.random()}`;
+        void startUpload(file, id);
+      }
+      navigate({ view: "processing", id });
     },
-    [startUpload],
+    [navigate, startUpload],
   );
 
-  const selected = useMemo(
-    () => dashboard.all_jobs.find((job) => job.id === selectedID) ?? null,
-    [dashboard.all_jobs, selectedID],
-  );
+  const selected = useMemo(() => {
+    const job = dashboard.all_jobs.find((item) => item.id === route.id);
+    if (route.view === "review")
+      return job?.status === "needs_review" || job?.status === "failed"
+        ? job
+        : (dashboard.review_jobs[0] ?? null);
+    return job ?? dashboard.review_jobs[0] ?? dashboard.recent_jobs[0] ?? null;
+  }, [dashboard, route]);
 
-  const openJob = (job: Job) => {
-    setSelectedID(job.id);
-    setView(
-      job.status === "needs_review" || job.status === "failed"
-        ? "review"
-        : "documents",
-    );
-  };
+  // Keep the address on the document that is actually shown, so that a reload
+  // opens the same one.
+  useEffect(() => {
+    if (loading || setupRequired) return;
+    if (route.view === "processing") {
+      // An upload has only a temporary ID until the server has stored it.
+      const jobID = uploads.find((item) => item.id === route.id)?.jobID;
+      if (jobID && jobID !== route.id)
+        navigate({ view: "processing", id: jobID }, true);
+    } else if (route.view === "review" || route.view === "documents") {
+      const id = selected?.id ?? "";
+      if (id !== route.id) navigate({ view: route.view, id }, true);
+    }
+  }, [loading, navigate, route, selected, setupRequired, uploads]);
+
+  const openJob = (job: Job) =>
+    navigate({
+      view:
+        job.status === "needs_review" || job.status === "failed"
+          ? "review"
+          : "documents",
+      id: job.id,
+    });
 
   return (
     <div
@@ -295,7 +353,7 @@ function App() {
                     active={view === "overview"}
                     icon={<ScanLine />}
                     label="Overview"
-                    onClick={() => setView("overview")}
+                    onClick={() => openView("overview")}
                   />
                   <NavButton
                     active={view === "processing"}
@@ -304,20 +362,20 @@ function App() {
                     }
                     label="Processing"
                     count={processingCount}
-                    onClick={() => setView("processing")}
+                    onClick={() => openView("processing")}
                   />
                   <NavButton
                     active={view === "review"}
                     icon={<FileSearch />}
                     label="Review"
                     count={dashboard.stats.review}
-                    onClick={() => setView("review")}
+                    onClick={() => openView("review")}
                   />
                   <NavButton
                     active={view === "documents"}
                     icon={<Files />}
                     label="Documents"
-                    onClick={() => setView("documents")}
+                    onClick={() => openView("documents")}
                   />
                 </>
               )}
@@ -325,7 +383,7 @@ function App() {
                 active={view === "settings"}
                 icon={<Settings2 />}
                 label={dashboard.settings.setup_required ? "Setup" : "Settings"}
-                onClick={() => setView("settings")}
+                onClick={() => openView("settings")}
               />
             </nav>
           </div>
@@ -369,7 +427,7 @@ function App() {
           <SetupGuide
             dashboard={dashboard}
             onRefresh={load}
-            onComplete={() => setView("overview")}
+            onComplete={() => openView("overview")}
           />
         )}
         {!loading &&
@@ -378,7 +436,7 @@ function App() {
             <Overview
               dashboard={dashboard}
               onOpenJob={openJob}
-              onOpenReview={() => setView("review")}
+              onOpenReview={() => openView("review")}
             />
           )}
         {!loading &&
@@ -388,8 +446,10 @@ function App() {
               uploads={uploads}
               jobs={processingJobs}
               allJobs={dashboard.all_jobs}
-              selectedID={selectedUploadID}
-              onSelect={setSelectedUploadID}
+              progress={dashboard.progress ?? {}}
+              liveProgress={liveProgress}
+              selectedID={route.id}
+              onSelect={(id) => navigate({ view: "processing", id })}
               onOpenJob={openJob}
               onReprocess={reprocessJob}
             />
@@ -402,13 +462,8 @@ function App() {
               folders={dashboard.folders}
               profiles={dashboard.recipient_profiles || []}
               archiveRoot={dashboard.settings.archive_root}
-              selected={
-                selected?.status === "needs_review" ||
-                selected?.status === "failed"
-                  ? selected
-                  : (dashboard.review_jobs[0] ?? null)
-              }
-              onSelect={setSelectedID}
+              selected={selected}
+              onSelect={(id) => navigate({ view: "review", id })}
               onChanged={load}
               onReprocess={reprocessJob}
             />
@@ -420,7 +475,7 @@ function App() {
               jobs={dashboard.all_jobs}
               archiveRoot={dashboard.settings.archive_root}
               selected={selected}
-              onSelect={setSelectedID}
+              onSelect={(id) => navigate({ view: "documents", id })}
               onReprocess={reprocessJob}
             />
           )}
@@ -435,7 +490,7 @@ function App() {
         view === "overview" && (
           <ArchiveStrip
             dashboard={dashboard}
-            onOpenSettings={() => setView("settings")}
+            onOpenSettings={() => openView("settings")}
           />
         )}
     </div>
@@ -556,6 +611,8 @@ function ProcessingWorkspace({
   uploads,
   jobs,
   allJobs,
+  progress,
+  liveProgress,
   selectedID,
   onSelect,
   onOpenJob,
@@ -564,6 +621,8 @@ function ProcessingWorkspace({
   uploads: UploadTask[];
   jobs: Job[];
   allJobs: Job[];
+  progress: Record<string, JobProgress>;
+  liveProgress: Record<string, ProgressEvent[]>;
   selectedID: string;
   onSelect: (id: string) => void;
   onOpenJob: (job: Job) => void;
@@ -572,22 +631,30 @@ function ProcessingWorkspace({
   const represented = new Set(
     uploads.map((item) => item.jobID).filter(Boolean),
   );
-  const entries = [
+  // Keep showing the open document after it finishes, also across reloads.
+  const opened = allJobs.find(
+    (job) => job.id === selectedID && !isProcessingStatus(job.status),
+  );
+  const entries: { id: string; task: UploadTask; job?: Job }[] = [
     ...uploads.map((task) => ({
-      id: task.id,
+      id: task.jobID || task.id,
       task,
       job: allJobs.find((job) => job.id === task.jobID),
     })),
-    ...jobs
+    ...(opened ? [...jobs, opened] : jobs)
       .filter((job) => !represented.has(job.id))
-      .map((job) => ({ id: job.id, task: undefined, job })),
+      .map((job) => {
+        const saved = progress[job.id];
+        const live = saved && liveProgress[saved.run_id];
+        return { id: job.id, task: jobTask(job, saved, live), job };
+      }),
   ];
   const selected =
-    entries.find((entry) => entry.id === selectedID) ?? entries[0];
-  const active = entries.filter((entry) =>
-    entry.task
-      ? entry.task.state === "uploading" || entry.task.state === "processing"
-      : true,
+    entries.find(
+      (entry) => entry.id === selectedID || entry.task.id === selectedID,
+    ) ?? entries[0];
+  const active = entries.filter(
+    ({ task }) => task.state === "uploading" || task.state === "processing",
   ).length;
 
   return (
@@ -597,7 +664,7 @@ function ProcessingWorkspace({
         {entries.length ? (
           <div className="job-list">
             {entries.map((entry) => {
-              const state = processingEntryState(entry.task, entry.job);
+              const state = entry.task.state;
               const percent = processingEntryPercent(entry.task, entry.job);
               return (
                 <button
@@ -616,9 +683,7 @@ function ProcessingWorkspace({
                     )}
                   </div>
                   <div className="job-copy">
-                    <strong>
-                      {entry.task?.filename || entry.job?.source_filename}
-                    </strong>
+                    <strong>{entry.task.filename}</strong>
                     <span>{processingEntryLabel(entry.task, entry.job)}</span>
                     <div className="queue-row-progress" aria-hidden="true">
                       <span style={{ width: `${percent}%` }} />
@@ -633,10 +698,7 @@ function ProcessingWorkspace({
             })}
           </div>
         ) : (
-          <EmptyState
-            icon={<FileCheck2 />}
-            title="No uploads in this session"
-          />
+          <EmptyState icon={<FileCheck2 />} title="Nothing is processing" />
         )}
       </aside>
       <div className="detail-column">
@@ -649,7 +711,7 @@ function ProcessingWorkspace({
             onReprocess={onReprocess}
           />
         ) : (
-          <EmptyState icon={<LoaderCircle />} title="Select an upload" />
+          <EmptyState icon={<LoaderCircle />} title="Select a document" />
         )}
       </div>
     </section>
@@ -662,14 +724,14 @@ function ProcessingDetail({
   onOpenJob,
   onReprocess,
 }: {
-  task?: UploadTask;
+  task: UploadTask;
   job?: Job;
   onOpenJob: (job: Job) => void;
   onReprocess: (job: Job) => Promise<void>;
 }) {
-  const state = processingEntryState(task, job);
+  const state = task.state;
   const percent = processingEntryPercent(task, job);
-  const latest = task?.events.at(-1);
+  const latest = task.events.at(-1);
   const canOpen = job && !isProcessingStatus(job.status);
   return (
     <article className="processing-detail">
@@ -685,7 +747,7 @@ function ProcessingDetail({
         </div>
         <div>
           <span className="eyebrow">{processingEntryLabel(task, job)}</span>
-          <h2>{task?.filename || job?.source_filename}</h2>
+          <h2>{task.filename}</h2>
           <p>{latest?.message || processingStatusMessage(job?.status)}</p>
         </div>
         <strong className="queue-percent">{percent}%</strong>
@@ -693,21 +755,18 @@ function ProcessingDetail({
       <div className="detail-progress">
         <span style={{ width: `${percent}%` }} />
       </div>
-      {(task?.error || job?.error) && (
+      {(task.error || job?.error) && (
         <div className="inline-error">
-          <CircleAlert /> {task?.error || job?.error}
+          <CircleAlert /> {task.error || job?.error}
         </div>
       )}
       <div className="fact-row queue-facts">
         <Fact label="Status" value={processingEntryLabel(task, job)} />
         <Fact
           label="Size"
-          value={task?.size ? formatFileSize(task.size) : "—"}
+          value={task.size ? formatFileSize(task.size) : "—"}
         />
-        <Fact
-          label="Queued"
-          value={formatDate(task?.createdAt || job?.scan_timestamp || "")}
-        />
+        <Fact label="Queued" value={formatDate(task.createdAt)} />
         <Fact
           label="Current stage"
           value={displayName(latest?.phase || job?.status || "upload")}
@@ -721,7 +780,7 @@ function ProcessingDetail({
           </div>
           <Clock3 />
         </div>
-        {task?.events.length ? (
+        {task.events.length ? (
           <div className="queue-timeline">
             {task.events.map((event, index) => (
               <div
@@ -738,8 +797,9 @@ function ProcessingDetail({
           </div>
         ) : (
           <p className="processing-note">
-            This document was already processing when the page was opened. Its
-            current database status will refresh automatically.
+            {task.state === "processing"
+              ? "Steps appear here as soon as processing starts."
+              : "No step history is available for this document."}
           </p>
         )}
         {job && (
@@ -807,22 +867,17 @@ function ReprocessButton({
   );
 }
 
-function processingEntryState(task?: UploadTask, job?: Job): UploadTaskState {
-  if (task) return task.state;
-  if (job?.status === "failed") return "failed";
-  return job && isProcessingStatus(job.status) ? "processing" : "complete";
-}
-
-function processingEntryLabel(task?: UploadTask, job?: Job): string {
-  if (task?.state === "uploading") return "Uploading";
-  if (task?.state === "failed" || job?.status === "failed") return "Failed";
-  if (task?.state === "complete")
+function processingEntryLabel(task: UploadTask, job?: Job): string {
+  if (task.state === "uploading") return "Uploading";
+  if (task.state === "failed" || job?.status === "failed") return "Failed";
+  if (task.state === "complete")
     return job?.status === "needs_review" ? "Ready for review" : "Complete";
   return displayStatus(job?.status || "queued");
 }
 
-function processingEntryPercent(task?: UploadTask, job?: Job): number {
-  const eventPercent = task?.events.at(-1)?.percent;
+function processingEntryPercent(task: UploadTask, job?: Job): number {
+  if (task.state === "complete") return 100;
+  const eventPercent = task.events.at(-1)?.percent;
   if (eventPercent !== undefined) return eventPercent;
   const statusPercent: Record<string, number> = {
     received: 6,

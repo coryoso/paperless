@@ -1,4 +1,4 @@
-import type { Job, ProgressEvent, UploadProgress } from "./types";
+import type { Job, JobProgress, ProgressEvent, UploadProgress } from "./types";
 import { isProcessingStatus } from "./upload";
 
 export type UploadTaskState =
@@ -53,7 +53,34 @@ export function mergeUploadProgress(
   };
 }
 
-// Run histories are in memory. Durable job state still settles uploads when a
+// Builds the task for a document that this page did not upload itself, for example
+// after a reload or for an inbox scan. Both histories are the same run, so the
+// longer one is the newer one.
+export function jobTask(
+  job: Job,
+  saved?: JobProgress,
+  live?: ProgressEvent[],
+): UploadTask {
+  const events = saved?.events ?? [];
+  return {
+    id: job.id,
+    jobID: job.id,
+    runID: saved?.run_id ?? "",
+    filename: job.source_filename,
+    size: 0,
+    createdAt: job.scan_timestamp,
+    state: isProcessingStatus(job.status)
+      ? "processing"
+      : job.status === "failed"
+        ? "failed"
+        : "complete",
+    events: live && live.length > events.length ? live : events,
+    serverEventCount: 0,
+    error: job.error,
+  };
+}
+
+// The live stream only covers recent runs. Durable job state still settles uploads when a
 // hidden tab returns after the service restarted or its history was pruned.
 export function reconcileUpload(task: UploadTask, jobs: Job[]): UploadTask {
   if (task.state === "complete" || task.state === "failed") return task;

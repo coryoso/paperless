@@ -85,15 +85,10 @@ func (p *Processor) processWorker(ctx context.Context, drain bool) error {
 }
 
 func (p *Processor) processQueuedWork(ctx context.Context, work db.QueuedWork) {
-	var state *runState
-	var reporter progress.Reporter
-	if work.RunID != "" {
-		state = p.runs.open(work.RunID, work.ClientID)
-		reporter = state.reporter()
-	}
+	state := p.openRun(ctx, work)
 	stopRenewing := p.renewLease(ctx, work.ID)
 	processCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	err := p.processCreatedJob(processCtx, processingWork{QueuedWork: work}, reporter)
+	err := p.processCreatedJob(processCtx, processingWork{QueuedWork: work}, state.reporter())
 	cancel()
 	stopRenewing()
 
@@ -112,11 +107,41 @@ func (p *Processor) processQueuedWork(ctx context.Context, work db.QueuedWork) {
 	if err := p.store.CompleteWork(settleCtx, work.ID); err != nil {
 		slog.Warn("could not remove finished work", "job", work.JobID, "error", err)
 	}
-	if state != nil {
-		state.finish(err)
-	} else if err != nil {
-		slog.Error("inbox processing failed", "job", work.JobID, "error", err)
+	state.finish(err)
+	if work.RunID == "" {
+		// No browser waits for this run by ID; its saved progress is enough.
+		p.runs.remove(work.Run())
+		if err != nil {
+			slog.Error("inbox processing failed", "job", work.JobID, "error", err)
+		}
 	}
+	p.notifyDashboard()
+}
+
+// openRun returns the progress of queued work. It continues the saved history
+// after a restart and saves every further event, so the dashboard can read the
+// current step at any time.
+func (p *Processor) openRun(ctx context.Context, work db.QueuedWork) *runState {
+	state := p.runs.open(work.Run(), work.ClientID)
+	if events, err := p.store.RunProgress(ctx, work.JobID, work.Run()); err != nil {
+		slog.Warn("could not read saved progress", "job", work.JobID, "error", err)
+	} else {
+		state.restore(events)
+	}
+	p.persistRun(state, work.JobID)
+	return state
+}
+
+func (p *Processor) persistRun(state *runState, jobID string) {
+	state.persist(func(events []progress.Event) {
+		// Also save the last events while the service is stopping. Progress is
+		// informational, so failing to save it never fails the document.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := p.store.SaveProgress(ctx, jobID, db.JobProgress{RunID: state.id, Events: events}); err != nil {
+			slog.Warn("could not save progress", "job", jobID, "error", err)
+		}
+	})
 }
 
 // renewLease keeps work reserved until the returned function is called.

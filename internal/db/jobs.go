@@ -88,6 +88,9 @@ func (s *Store) ResetJobForReprocessing(ctx context.Context, jobID, inputPath st
 		if err := s.sendWork(ctx, tx, *work); err != nil {
 			return err
 		}
+		if err := startProgress(ctx, tx, jobID, work.Run()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
