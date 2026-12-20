@@ -109,7 +109,7 @@ func TestTesseractWarningsAreNotParsed(t *testing.T) {
 	if err != nil || len(languages) != 1 || !languages["eng"] {
 		t.Fatalf("languages = %v, %v", languages, err)
 	}
-	if degrees := detectOrientation(t.Context(), t.TempDir()); degrees != 0 {
+	if degrees, _ := detectOrientation(t.Context(), t.TempDir()); degrees != 0 {
 		t.Fatalf("orientation = %d", degrees)
 	}
 }

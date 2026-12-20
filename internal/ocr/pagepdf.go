@@ -6,9 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
-	"image/color"
-	"image/draw"
-	"image/png"
 	"os"
 	"strings"
 	"unicode/utf16"
@@ -34,15 +31,11 @@ func readPDFImage(path string) (pdfImage, error) {
 	if err != nil {
 		return pdfImage{}, fmt.Errorf("read page image for searchable PDF: %w", err)
 	}
-	bounds := decoded.Bounds()
-	opaque := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
-	draw.Draw(opaque, opaque.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-	draw.Draw(opaque, opaque.Bounds(), decoded, bounds.Min, draw.Over)
-	var buffer bytes.Buffer
-	if err := png.Encode(&buffer, opaque); err != nil {
+	encoded, err := encodePagePNG(decoded)
+	if err != nil {
 		return pdfImage{}, err
 	}
-	img, ok := pngStream(buffer.Bytes())
+	img, ok := pngStream(encoded)
 	if !ok {
 		return pdfImage{}, fmt.Errorf("page image cannot be stored in a searchable PDF")
 	}
@@ -50,7 +43,7 @@ func readPDFImage(path string) (pdfImage, error) {
 }
 
 func pngStream(raw []byte) (pdfImage, bool) {
-	if !bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")) {
+	if !bytes.HasPrefix(raw, []byte(pngSignature)) {
 		return pdfImage{}, false
 	}
 	var img pdfImage

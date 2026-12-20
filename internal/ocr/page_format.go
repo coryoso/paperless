@@ -4,9 +4,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/png"
 	"math"
-	"os"
 	"sort"
 
 	xdraw "golang.org/x/image/draw"
@@ -108,15 +106,7 @@ func normalizePageImage(path string, format image.Point, source image.Rectangle)
 	if out == img {
 		return out.Bounds(), nil
 	}
-	output, err := os.Create(path)
-	if err != nil {
-		return image.Rectangle{}, err
-	}
-	if err := png.Encode(output, out); err != nil {
-		output.Close()
-		return image.Rectangle{}, err
-	}
-	if err := output.Close(); err != nil {
+	if err := savePagePNG(path, out); err != nil {
 		return image.Rectangle{}, err
 	}
 	return out.Bounds(), nil

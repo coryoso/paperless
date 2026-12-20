@@ -183,9 +183,9 @@ func TestResolveLanguageSelectionFallsBackToInstalledSubset(t *testing.T) {
 }
 
 func TestParseOrientationPrefersRotateInstruction(t *testing.T) {
-	got := parseOrientation([]byte("Orientation in degrees: 270\nRotate: 90\nOrientation confidence: 7.21\n"))
-	if got != 90 {
-		t.Fatalf("orientation = %d", got)
+	got, confidence := parseOrientation("Orientation in degrees: 270\nRotate: 90\nOrientation confidence: 7.21\n")
+	if got != 90 || confidence != 7.21 {
+		t.Fatalf("orientation = %d at %.2f", got, confidence)
 	}
 }
 
