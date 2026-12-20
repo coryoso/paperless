@@ -36,6 +36,44 @@ type Document struct {
 	SourceHash         string   `json:"source_hash"`
 	DistanceMultiplier float64  `json:"distance_multiplier"`
 	Blocks             []Block  `json:"blocks"`
+	// Lines keep exact positions for reading the letter layout. They are rebuilt
+	// from the OCR files and not stored.
+	Lines []Line `json:"-"`
+}
+
+// Line is one run of text without a column gap. X, Y and H are fractions of the
+// page, so scans of any resolution compare alike.
+type Line struct {
+	Page                  int
+	X, Y, H               float64
+	PageWidth, PageHeight float64
+	Text                  string
+}
+
+// Lines splits words into visual lines and breaks them at column gaps.
+func Lines(words []Word, page int, width, height float64) []Line {
+	out := []Line{}
+	if width <= 0 || height <= 0 {
+		return out
+	}
+	sorted := append([]Word{}, words...)
+	sort.SliceStable(sorted, func(i, j int) bool { return wordLess(sorted[i], sorted[j]) })
+	for _, row := range orderedLines(sorted) {
+		start := 0
+		for i := 1; i <= len(row); i++ {
+			if i < len(row) && row[i].X-row[i-1].X-row[i-1].W <= math.Max(row[i].H, row[i-1].H)*0.9 {
+				continue
+			}
+			text, top, tall := []string{}, row[start].Y, 0.0
+			for _, w := range row[start:i] {
+				text = append(text, w.Text)
+				top, tall = math.Min(top, w.Y), math.Max(tall, w.H)
+			}
+			out = append(out, Line{Page: page, X: row[start].X / width, Y: top / height, H: tall / height, PageWidth: width, PageHeight: height, Text: strings.Join(text, " ")})
+			start = i
+		}
+	}
+	return out
 }
 
 func Hash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
@@ -133,46 +171,7 @@ func Cluster(words []Word, page int, multiplier float64) []Block {
 	blocks := make([]Block, 0, len(groups))
 	for _, key := range order {
 		group := groups[key]
-		left, top, right, bottom := group[0].X, group[0].Y, 0.0, 0.0
-		for _, w := range group {
-			left = math.Min(left, w.X)
-			top = math.Min(top, w.Y)
-			right = math.Max(right, w.X+w.W)
-			bottom = math.Max(bottom, w.Y+w.H)
-		}
-		lines := orderedLines(group)
-		text := []string{}
-		rows := [][]float64{}
-		for _, line := range lines {
-			content := []string{}
-			starts := []float64{line[0].X}
-			for i, w := range line {
-				content = append(content, w.Text)
-				if i > 0 && w.X-line[i-1].X-line[i-1].W > height*1.5 {
-					starts = append(starts, w.X)
-				}
-			}
-			text = append(text, strings.Join(content, " "))
-			if len(starts) > 1 {
-				rows = append(rows, starts)
-			}
-		}
-		table := false
-		for i, row := range rows {
-			for _, other := range rows[i+1:] {
-				if len(row) != len(other) {
-					continue
-				}
-				aligned := true
-				for j, x := range row {
-					if math.Abs(x-other[j]) > height/2 {
-						aligned = false
-					}
-				}
-				table = table || aligned
-			}
-		}
-		blocks = append(blocks, Block{Page: page, Position: &Position{left, top}, Size: &Size{right - left, bottom - top}, Content: strings.Join(text, "\n"), TableCandidate: table})
+		blocks = append(blocks, blockFromLines(orderedLines(group), page, height))
 	}
 	sort.SliceStable(blocks, func(i, j int) bool {
 		a, b := blocks[i], blocks[j]
@@ -183,6 +182,66 @@ func Cluster(words []Word, page int, multiplier float64) []Block {
 	})
 	return blocks
 }
+
+// BlockFromLines builds a block from lines that are already in reading order.
+func BlockFromLines(lines [][]Word, page int) Block {
+	heights := []float64{}
+	for _, line := range lines {
+		for _, w := range line {
+			heights = append(heights, w.H)
+		}
+	}
+	if len(heights) == 0 {
+		return Block{Page: page}
+	}
+	sort.Float64s(heights)
+	return blockFromLines(lines, page, (heights[len(heights)/2]+heights[(len(heights)-1)/2])/2)
+}
+
+func blockFromLines(lines [][]Word, page int, height float64) Block {
+	left, top, right, bottom := lines[0][0].X, lines[0][0].Y, 0.0, 0.0
+	for _, line := range lines {
+		for _, w := range line {
+			left = math.Min(left, w.X)
+			top = math.Min(top, w.Y)
+			right = math.Max(right, w.X+w.W)
+			bottom = math.Max(bottom, w.Y+w.H)
+		}
+	}
+	text := []string{}
+	rows := [][]float64{}
+	for _, line := range lines {
+		content := []string{}
+		starts := []float64{line[0].X}
+		for i, w := range line {
+			content = append(content, w.Text)
+			if i > 0 && w.X-line[i-1].X-line[i-1].W > height*1.5 {
+				starts = append(starts, w.X)
+			}
+		}
+		text = append(text, strings.Join(content, " "))
+		if len(starts) > 1 {
+			rows = append(rows, starts)
+		}
+	}
+	table := false
+	for i, row := range rows {
+		for _, other := range rows[i+1:] {
+			if len(row) != len(other) {
+				continue
+			}
+			aligned := true
+			for j, x := range row {
+				if math.Abs(x-other[j]) > height/2 {
+					aligned = false
+				}
+			}
+			table = table || aligned
+		}
+	}
+	return Block{Page: page, Position: &Position{left, top}, Size: &Size{right - left, bottom - top}, Content: strings.Join(text, "\n"), TableCandidate: table}
+}
+
 func orderedLines(words []Word) [][]Word {
 	type line struct {
 		center, height float64

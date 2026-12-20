@@ -49,6 +49,12 @@ class Paperless < Formula
       Choose Apple Foundation Models in Setup if `fm available` succeeds,
       or use a running Ollama app or service with the configured model.
 
+      Scans are read with Tesseract until you install OCRia-nano in
+      Settings or with `paperless ocr install` (about 115 MB).
+
+      Block labels, receipt names and subject checks need d1-2B. Install it
+      in Settings or with `paperless labels install` (1.9 GB).
+
       Start Paperless now and automatically at login with:
         brew services start paperless
 

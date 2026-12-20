@@ -57,7 +57,7 @@ func TestBlockClassificationPersistsAndRejectsStaleInference(t *testing.T) {
 			if err := p.store.Queries.CreateJob(t.Context(), sqlc.CreateJobParams{ID: "blocks", Status: StatusNeedsReview, SourceFilename: "test.pdf", ScanTimestamp: db.Now(), UpdatedAt: db.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			original := document.Document{Version: document.Version, SourceHash: "source", DistanceMultiplier: 1, Blocks: []document.Block{{ID: 1, Page: 1, Content: "Library"}}}
+			original := document.Document{Version: document.Version, SourceHash: "source", DistanceMultiplier: 1, Blocks: []document.Block{{ID: 1, Page: 1, Content: "Library"}}, Unified: &document.Unified{Subject: "Saved subject"}}
 			if err := p.saveDocumentBlocks(t.Context(), "blocks", original); err != nil {
 				t.Fatal(err)
 			}
@@ -101,6 +101,10 @@ func TestBlockClassificationPersistsAndRejectsStaleInference(t *testing.T) {
 			}
 			if !stale && (saved.Blocks[0].Type != "sender" || saved.Blocks[0].Content != "Library" || saved.Blocks[0].Position != nil) {
 				t.Fatal(saved)
+			}
+			// The extraction model is unreachable here, which must not cost the fields.
+			if !stale && (saved.Unified == nil || saved.Unified.Subject != "Saved subject") {
+				t.Fatal("relabelling lost the saved fields", saved.Unified)
 			}
 			if stale && (saved.SourceHash != "new-ocr" || saved.Blocks[0].Type != "") {
 				t.Fatal("stale labels were saved", saved)

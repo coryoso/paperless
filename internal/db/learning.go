@@ -101,7 +101,7 @@ func (s *Store) LearnApproval(ctx context.Context, approval Approval) error {
 		for _, a := range aliases {
 			known = known || classify.Slug(a) == classify.Slug(alias)
 		}
-		if !known && LearnableRecipientAlias(alias) {
+		if !known && LearnableRecipientAlias(alias) && classify.SameNameMisread(name, alias) {
 			aliases = append(aliases, alias)
 			encoded, err := json.Marshal(aliases)
 			if err != nil {

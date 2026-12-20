@@ -18,6 +18,10 @@ type Unified struct {
 	Subject          string    `json:"subject"`
 	SubjectSourceIDs []int     `json:"subject_source_ids"`
 	ExtractionStatus string    `json:"extraction_status"`
+	// Kind is "receipt" for till and card receipts, otherwise empty.
+	Kind string `json:"kind,omitempty"`
+	// SubjectAlternative is another printed title that a second model prefers.
+	SubjectAlternative string `json:"subject_alternative,omitempty"`
 }
 type Party struct {
 	Names     []string `json:"names"`
@@ -88,7 +92,7 @@ func Consolidate(blocks []Block) *Unified {
 		for i := range g.Entries {
 			e := &g.Entries[i]
 			same := strings.Join(strings.Fields(e.Content), " ") == strings.Join(strings.Fields(b.Content), " ")
-			metadata := typ == "sender" || typ == "recipient" || typ == "reference" || typ == "date" || typ == "subject"
+			metadata := typ == "sender" || typ == "recipient" || typ == "reference" || typ == "date" || typ == "subject" || typ == "address"
 			if same || (metadata && containsText(e.Content, b.Content)) {
 				e.SourceIDs = append(e.SourceIDs, b.ID)
 				merged = true
@@ -108,7 +112,7 @@ func Consolidate(blocks []Block) *Unified {
 	// A longer later occurrence can subsume several earlier fragments.
 	for gi := range u.Groups {
 		g := &u.Groups[gi]
-		if g.Type == "text" || g.Type == "payment" {
+		if g.Type == "text" || g.Type == "payment" || g.Type == "items" || g.Type == "totals" || g.Type == "footer" {
 			continue
 		}
 		for i := 0; i < len(g.Entries); i++ {

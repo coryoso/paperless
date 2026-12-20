@@ -99,6 +99,11 @@ export type Dashboard = {
     model: string;
     model_provider: "ollama" | "fm" | "bonsai";
     model_enabled: boolean;
+    ocr_engine?: "ocria" | "tesseract";
+    ocr_installed?: boolean;
+    labels_engine?: "d1" | "bonsai";
+    labels_installed?: boolean;
+    labels_supported?: boolean;
   };
   stats: {
     review: number;

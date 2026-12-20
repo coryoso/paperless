@@ -1,6 +1,6 @@
 # Paperless
 
-Paperless is a local-first document archive for macOS. It accepts scans and uploads, keeps the original document, cleans and straightens scanned pages, runs Tesseract OCR, creates a searchable PDF, and uses Ollama, Bonsai, or Apple Foundation Models to suggest a filename and archive destination. Documents remain on the Mac or in a folder that is locally available through Finder.
+Paperless is a local-first document archive for macOS. It accepts scans and uploads, keeps the original document, cleans and straightens scanned pages, reads scans with OCRia-nano or Tesseract, creates a searchable PDF, and uses Ollama, Bonsai, or Apple Foundation Models to suggest a filename and archive destination. Documents remain on the Mac or in a folder that is locally available through Finder.
 
 ## Install with Homebrew
 
@@ -82,10 +82,17 @@ Recipient detection considers both the addressee and the document's business con
 
 In **Setup → Recipients & learning**, add **Shared postal addresses** for locations receiving mail for several people, or edit a recipient to save addresses for that person/business. Enter the street and house number followed by the postcode and city, with a blank line between addresses. Detection prioritizes names immediately above matching postal address blocks and recognizes common spellings such as `Straße` and `Str.`. Address associations currently support numeric 4–5 digit postcodes. A shared address never chooses a person by itself; conflicting identities or personal/business evidence still require review. The detected address is shown with the document, and saved address changes apply to subsequent classifications without restarting.
 
+### Text recognition
+
+Scans are read with [OCRia-nano](https://www.llamaindex.ai/blog/introducing-ocria-nano-1-5) through LiteParse, entirely on this Mac. It also groups the page into headings, paragraphs, and tables. `paperless init` installs it; existing installations can use **Settings → Text recognition** or run `paperless ocr install`. The download is about 115 MB, pinned by checksum, and stored in the Paperless state directory. Paperless does not bundle the models, which have their own licence: free for personal use and smaller companies, with limits for larger ones.
+
+Until OCRia is installed, and for any page it cannot read, Paperless uses Tesseract. Set `ocr.engine = "tesseract"` to always use Tesseract. Tesseract also detects page orientation, so it remains a dependency.
+
 ### Structured document JSON
 
 In the document preview, **Overlay → Bounding boxes** shows the saved
-proximity grouping of OCR words. The automatic distance is each page's median
+grouping of OCR words. With OCRia, groups are the headings, paragraphs, and
+tables it found. With Tesseract, words are grouped by proximity: the automatic distance is each page's median
 word height. The default distance is applied automatically, without viewer controls. Words join when the
 Euclidean gap between their rectangles is within that distance, including
 connections through neighboring words. Groups never cross pages.
@@ -96,27 +103,37 @@ contains `id`, `page`, `type`, `representation`, `position: {x, y}`,
 the top-left corner. Groups follow page order, then top-to-bottom and left-to-right,
 retaining line breaks within each group.
 
-Bonsai automatically fills the roles during processing: `text`, `sender`, `recipient`,
-`date`, `subject`, `reference`, or `payment`. Each block gets one dominant role;
-uncertain or mixed content uses `text`. These roles apply to all kinds of documents,
-not just invoices. `representation` separately describes a `paragraph` or `table`.
-Repeated aligned cells provide a table hint; multiple text lines alone do not.
-Labels appear on the bounding boxes and in the JSON. The model only supplies labels;
-the original text and geometry are preserved.
-Role and table predictions are experimental. Inspect them against the scan:
-long, noisy documents and detached address fragments can be mislabeled, and
-proximity can combine fields with different roles.
+Each block gets one role: `sender`, `address`, `recipient`, `subject`, `reference`,
+`items`, `totals`, `text`, or `footer`. `representation` separately describes a
+`paragraph` or `table`. Labels appear on the bounding boxes and in the JSON. They
+only describe the document; the original text and geometry are preserved.
 
-This uses Bonsai's constrained JSON schema, classifying one block at a time.
-The model receives compact JSON with only `id` and `content`; page numbers,
-positions, dimensions, old labels and geometry hints stay out of the prompt.
-Explicit model labels such as `document_title` map back to the seven public types.
-Short fragments (up to 160 characters, without sentence-ending punctuation)
-initially labeled `text` get a second pass
+#### Block labels with d1-2B
+
+Labels come from [d1-2B](https://huggingface.co/LiquidAI/d1-2B), a small decision
+model by Liquid AI. It chooses between the listed roles and generates no text. Install
+it in **Settings → Block labels** or with `paperless labels install`. The download is
+1.9 GB and pinned by checksum. Paperless starts the model when a document needs it,
+on a private loopback port, and stops it after five idle minutes. It works with any
+classification provider on Apple silicon and Linux. Its licence is free for personal
+use and for companies below $10 million in yearly revenue.
+
+The extracted fields decide which block is the subject and the recipient, so the
+overlay and the fields agree. The model also does two more things:
+
+- It recognizes receipts. One without a printed title is named `Kassenbon`.
+- It looks for the subject a second time. If it finds a different title, the document
+  asks for review and shows the alternative. The subject itself is not changed.
+
+Labels remain predictions, so inspect them against the scan. A block that the OCR
+engine read across two columns can only get one label.
+
+#### Block labels with Bonsai
+
+Without d1-2B, or with `labels.engine = "bonsai"`, Bonsai labels one block at a time
+as `text`, `sender`, `recipient`, `date`, `subject`, `reference`, or `payment`. This is
+slower and less accurate. Short fragments initially labeled `text` get a second pass
 with up to three preceding and three following blocks from the same page.
-This gives ambiguous fragments nearby context without diluting clear fields with
-the entire document. Table candidates additionally request a representation label;
-blocks without aligned cells use `paragraph`.
 
 The running server's tokenizer and context size are checked with space reserved
 for output. Oversized input is rejected explicitly, never silently truncated.
@@ -130,13 +147,17 @@ Bonsai 8B supports a 65,536-token context window. To use it, configure
 The JSON array is persisted in SQLite with its OCR source revision. Labels and
 geometry survive reloads and are included in database backups. The overlay renders
 these same saved coordinates. OCR words are clustered at the default distance,
-classified, then consolidated into a separately persisted `unified_json` document.
+labelled, then consolidated into a separately persisted `unified_json` document.
 Same-role metadata fragments contained in a more complete occurrence are merged;
 conflicting values and distinct body paragraphs remain separate. Every consolidated
 entry retains all contributing block IDs. Original blocks remain unchanged.
 
-A constrained Bonsai pass extracts sender/recipient names, postal addresses, phones,
-faxes, emails, websites, and the original-language subject from candidate groups.
+On letter-sized first pages, the recipient comes from the address window of a
+German business letter. One constrained model request then reads the sender,
+recipient, subject, and date from the document, choosing the date from those
+printed on it. An addressee that matches a saved recipient decides where the
+document is filed. Approving a review only teaches Paperless spelling variants of
+a recipient's own name.
 Values unsupported by source content are dropped; incomplete extraction stays
 visible for review. Text offers **Formatted**, **JSON**, and **Fields** views.
 Fields shows normalized date, subject, sender and recipient details, plus consolidated references, payment information and source blocks;
@@ -148,8 +169,8 @@ filename characters. Missing subjects use `document`, not a translated summary.
 New documents no longer generate or store Markdown. Raw OCR and searchable PDFs
 remain source artifacts. Native-text PDFs use paragraph blocks with null position
 and size. Existing records without unified metadata can be reprocessed; legacy
-Markdown-only records can still be imported once for compatibility. Bonsai is
-currently required for automatic block labels and structured metadata extraction.
+Markdown-only records can still be imported once for compatibility. Block
+labels need d1-2B or Bonsai; structured metadata extraction needs Bonsai or Ollama.
 
 ### Similar previously approved documents
 

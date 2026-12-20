@@ -11,10 +11,11 @@ import (
 
 	"paperless/internal/classify"
 	"paperless/internal/config"
+	"paperless/internal/document"
 	"paperless/internal/progress"
 )
 
-func (p *Processor) classifyDocument(ctx context.Context, text, filename string, date time.Time, folders []string, reporter progress.Reporter, layout ...string) classify.Classification {
+func (p *Processor) classifyDocument(ctx context.Context, text, filename string, date time.Time, folders []string, reporter progress.Reporter, documents ...document.Document) classify.Classification {
 	cfg := p.cfg
 	profiles, err := p.store.RecipientProfiles(ctx)
 	if err != nil {
@@ -42,7 +43,14 @@ func (p *Processor) classifyDocument(ctx context.Context, text, filename string,
 		}
 	}
 	reporter.Info("classify", "learning", fmt.Sprintf("Loaded %d saved recipient profiles and %d approved routing patterns.", len(profiles), len(history)), 0, 0, 87)
+	layout := []string{}
+	for _, d := range documents {
+		layout = append(layout, d.ModelJSON())
+	}
 	c := classify.ClassifyWithHistory(ctx, cfg, text, filename, date, candidates, history, reporter, layout...)
+	for _, d := range documents {
+		c = classify.ApplyAddressee(c, d, cfg, text, folders, history)
+	}
 	if err != nil || historyErr != nil || addressErr != nil {
 		c.RecipientNeedsReview = true
 	}

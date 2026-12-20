@@ -36,11 +36,7 @@ func TestUnifiedFilenameUsesOriginalSubjectAndKeepsRouting(t *testing.T) {
 	}
 }
 
-func TestMergedFieldsKeepDistinctValuesAndFragmentSources(t *testing.T) {
-	values := deduplicateValues([]string{"City Library", "City Library North", "Community Library"})
-	if len(values) != 2 || values[0] != "City Library North" || values[1] != "Community Library" {
-		t.Fatal(values)
-	}
+func TestFragmentSourcesStayOnOnePage(t *testing.T) {
 	blocks := []document.Block{{ID: 1, Type: "sender", Page: 1, Content: "City Library"}, {ID: 2, Type: "reference", Page: 1, Content: "ABC"}, {ID: 3, Type: "sender", Page: 1, Content: "North"}}
 	ids := valueSources(blocks, "sender", "City Library North")
 	if len(ids) != 2 || ids[0] != 1 || ids[1] != 3 {
@@ -87,10 +83,10 @@ func TestStructuredUnificationRejectsInventedValues(t *testing.T) {
 			if input.ResponseFormat.Type != "json_schema" {
 				t.Error("missing constrained schema")
 			}
-			content := `{"names":["City Library","Invented Institution"],"addresses":[],"phones":[],"faxes":[],"emails":[],"websites":[]}`
-			if _, ok := input.ResponseFormat.JSONSchema.Schema.Properties["subject"]; ok {
-				content = `{"subject":"Einladung zum Lesetag"}`
+			if _, ok := input.ResponseFormat.JSONSchema.Schema.Properties["subject"]; !ok {
+				t.Error("missing filing fields")
 			}
+			content := `{"sender":"City Library","recipient":"","subject":"Einladung zum Lesetag","date":"","sender_address":"","sender_phone":"","sender_email":"invented@example.com","sender_website":""}`
 			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]string{"content": content}}}})
 		}
 	}))
@@ -102,7 +98,7 @@ func TestStructuredUnificationRejectsInventedValues(t *testing.T) {
 	cfg.LLM.ContextTokens = 65536
 	doc := document.Document{Blocks: []document.Block{{ID: 4, Type: "sender", Content: "City Library"}, {ID: 7, Type: "subject", Content: "Einladung zum Lesetag"}}}
 	u, err := UnifyDocument(t.Context(), cfg, doc)
-	if err != nil || u.ExtractionStatus != "partial" || len(u.Sender.Names) != 1 || u.Sender.Names[0] != "City Library" || u.Subject != "Einladung zum Lesetag" || u.SubjectSourceIDs[0] != 7 {
+	if err != nil || u.ExtractionStatus != "complete" || len(u.Sender.Names) != 1 || u.Sender.Names[0] != "City Library" || len(u.Sender.Emails) != 0 || u.Subject != "Einladung zum Lesetag" || u.SubjectSourceIDs[0] != 7 {
 		t.Fatal(u, err)
 	}
 }

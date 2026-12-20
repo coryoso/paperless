@@ -17,6 +17,7 @@ import (
 	"paperless/internal/config"
 	"paperless/internal/fm"
 	"paperless/internal/ocr"
+	"paperless/internal/ocria"
 )
 
 const defaultOllamaInstallModel = "qwen3.5:9b-q4_K_M"
@@ -63,6 +64,11 @@ func InstallRuntimeDependencies(ctx context.Context, cfg config.Config, configPa
 		}
 	} else {
 		fmt.Fprintln(stdout, "Runtime tools already installed.")
+	}
+	if cfg.OCR.Engine == config.EngineOCRia {
+		if err := ocria.Install(ctx, cfg, func(message string) { fmt.Fprintln(stdout, message) }); err != nil {
+			return err
+		}
 	}
 	if cfg.LLM.Enabled && cfg.LLM.Provider == "ollama" {
 		if err := ensureOllamaModel(ctx, cfg, stdout, stderr); err != nil {

@@ -9,6 +9,10 @@ export const blockTypes = [
   "subject",
   "reference",
   "payment",
+  "address",
+  "items",
+  "totals",
+  "footer",
 ] as const;
 export type BlockType = (typeof blockTypes)[number];
 export type BlockLabel = {

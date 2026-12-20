@@ -23,6 +23,7 @@ import (
 	"paperless/internal/config"
 	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
+	"paperless/internal/decide"
 	"paperless/internal/document"
 	"paperless/internal/ocr"
 	"paperless/internal/policy"
@@ -77,6 +78,10 @@ type Processor struct {
 	classificationSlots   chan struct{}
 	processOCR            func(context.Context, config.Config, string, string, progress.Reporter) (ocr.Result, error)
 	modelInstallBusy      atomic.Bool
+	ocrInstallBusy        atomic.Bool
+	labelsInstallBusy     atomic.Bool
+	labelsInstaller       func(context.Context, config.Config, func(string)) error
+	ocrInstaller          func(context.Context, config.Config, func(string)) error
 	modelInstaller        bonsaiInstaller
 }
 
@@ -142,7 +147,7 @@ func newProcessorAtPath(ctx context.Context, cfg config.Config, configPath strin
 		store.Close()
 		return nil, nil, err
 	}
-	return processor, func() { store.Close() }, nil
+	return processor, func() { decide.Stop(); store.Close() }, nil
 }
 
 func (p *Processor) ProcessFile(ctx context.Context, inboxPath string) (string, error) {
@@ -354,11 +359,11 @@ func (p *Processor) processJob(ctx context.Context, work processingWork, reporte
 	}
 	routingFolders := candidateFolders(ocrResult.Text, folders, 24)
 	reporter.Info("classify", "folders", fmt.Sprintf("Selected %d of %d existing archive folders for routing.", len(routingFolders), len(folders)), len(routingFolders), len(folders), 87)
-	p.labelDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
+	p.readDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
 	if err := p.saveDocumentBlocks(ctx, jobID, ocrResult.BlockDocument); err != nil {
 		return err
 	}
-	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(inboxPath), work.scanTime, folders, reporter, ocrResult.BlockDocument.ModelJSON())
+	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(inboxPath), work.scanTime, folders, reporter, ocrResult.BlockDocument)
 	classify.ApplyUnified(&classification, ocrResult.BlockDocument.Unified)
 	classificationJSON, _ := json.Marshal(classification)
 	if err := p.store.Queries.SetClassified(ctx, sqlc.SetClassifiedParams{
@@ -469,8 +474,8 @@ func (p *Processor) dryRunFile(ctx context.Context, path string, runID string, r
 	if err != nil {
 		return DryRunResult{}, err
 	}
-	p.labelDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
-	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(path), info.ModTime(), folders, reporter, ocrResult.BlockDocument.ModelJSON())
+	p.readDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
+	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(path), info.ModTime(), folders, reporter, ocrResult.BlockDocument)
 	classify.ApplyUnified(&classification, ocrResult.BlockDocument.Unified)
 	reporter.Info("policy", "evaluate", "Checking auto-file policy.", 0, 0, 97)
 	decision := policy.Evaluate(ctx, p.cfg, p.store.Queries, classification)
