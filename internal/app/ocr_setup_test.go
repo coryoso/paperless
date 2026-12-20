@@ -39,7 +39,11 @@ func TestOCREngineRequiresInstallationAndKeepsOtherSettings(t *testing.T) {
 }
 
 func TestOCRInstallStreamsProgressAndErrors(t *testing.T) {
-	p := &Processor{configPath: filepath.Join(t.TempDir(), "config.toml")}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if _, err := config.Write(path, config.Default()); err != nil {
+		t.Fatal(err)
+	}
+	p := &Processor{configPath: path}
 	p.ocrInstaller = func(_ context.Context, _ config.Config, report func(string)) error {
 		report("Downloading")
 		return errors.New("offline")

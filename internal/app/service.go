@@ -15,6 +15,10 @@ import (
 
 const launchAgentLabel = "com.paperless.scanner"
 
+// launchd starts agents with a minimal PATH that lacks the Homebrew OCR tools.
+// Keep this in line with the Bonsai agent in internal/bonsai/install.go.
+const launchAgentPATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
 func ServiceCommand(cfg config.Config, configPath string, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: paperless service install|uninstall|start|stop|status")
@@ -52,7 +56,7 @@ func writeLaunchAgent(cfg config.Config, configPath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(launchAgentPath()), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(cfg.Paths.Logs, 0o755); err != nil {
+	if err := cfg.EnsurePrivateDir(cfg.Paths.Logs); err != nil {
 		return "", err
 	}
 	payload := map[string]any{
@@ -60,8 +64,12 @@ func writeLaunchAgent(cfg config.Config, configPath string) (string, error) {
 		"ProgramArguments": []string{
 			exe,
 			"--config",
-			configPath,
+			// launchd does not run from the directory of this command.
+			config.ResolvePath(configPath),
 			"run",
+		},
+		"EnvironmentVariables": map[string]string{
+			"PATH": launchAgentPATH,
 		},
 		"RunAtLoad":         true,
 		"KeepAlive":         true,

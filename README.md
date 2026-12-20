@@ -223,6 +223,8 @@ The live SQLite database stays outside the selected documents directory:
 
 Keeping the live database local prevents cloud-sync conflicts from corrupting SQLite or its write-ahead state. Completed PDFs are filed below the user-selected documents directory.
 
+The raw, processing, review, rejected, duplicates, log, and state folders are private to your macOS user, because they hold scans and extracted text. Paperless restricts existing folders when it starts. It does not change the permissions of the inbox or the documents directory. If one of the private folders contains the inbox, the documents directory, or your home directory, Paperless leaves it readable and logs a warning; move the inbox out of that folder to keep its other contents private.
+
 Paperless creates a transactionally consistent database snapshot shortly after startup and every 24 hours. It validates each snapshot, copies it under a temporary name, and atomically renames it into `<documents directory>/.paperless-backups`. The newest 14 backups are retained, so sync clients see only complete database files. Use **Back up now** in Setup or run:
 
 ```bash
@@ -232,6 +234,19 @@ paperless backup
 ### Configuration and dashboard port
 
 The private user configuration is `~/.paperless/config.toml` in the home directory of the user running Paperless (unless overridden with `paperless --config /path/to/config.toml …`). On a fresh installation, Paperless uses built-in defaults without creating this file. The setup guide creates it when you choose the documents folder; `paperless configure` also creates it. The `.paperless` folder is hidden in Finder; use **Go → Go to Folder** and enter `~/.paperless`. The dashboard binds to loopback port `8844` by default, but its URL is derived from the configured host and port rather than being fixed in the application. `paperless url` always prints the address for the current configuration.
+
+Only the default configuration file may be missing. If the file given with `--config` does not exist, Paperless reports an error instead of starting with defaults. To use a new location, create the file first, then finish the guide in the browser:
+
+```bash
+paperless --config /path/to/config.toml init
+paperless --config /path/to/config.toml run
+```
+
+`paperless configure` also creates a new file. Pass `--skip-install` to `init` to create the file and folders without installing tools or a model.
+
+Paths in the configuration may start with `~/` or a variable such as `$HOME`; variables later in such a path are expanded too. In any other path, including every absolute path, a dollar sign is part of the folder name, so a folder called `Cash $money` works. Absolute paths that contain variables, such as `/Users/$USER/Paperless`, are no longer expanded; write `$HOME/Paperless` instead.
+
+`service.poll_seconds`, `service.file_stability_seconds`, and `llm.timeout_seconds` must be between 1 and 86400. Zero or an omitted value selects the default.
 
 When configured to listen on a network interface, the dashboard supports document review, classification, backups, model installation, and settings changes from another machine. Only **Choose documents directory** and **Open Sharing settings** require opening Paperless on the Mac running the service, because they open native windows there. Browser writes must originate from the dashboard itself; cross-origin writes are rejected. This is not a login mechanism: anyone who can reach the dashboard has access to its network-enabled actions, so use a trusted network or an authenticated proxy. Proxies should preserve the browser-facing Host header for the origin check.
 
@@ -263,11 +278,11 @@ In **Setup → Choose your local model**, select **Apple Foundation Models** and
 fm available --model system
 ```
 
-For a new command-line setup, use `paperless configure --llm-provider fm` or `make setup LLM_PROVIDER=fm`. For an existing configuration, change `provider = "fm"` in the `[llm]` section of `~/.paperless/config.toml` and restart Paperless. The model resolves to `system`, even if an old Qwen tag remains in the file. `paperless doctor` checks the selected provider.
+For a new command-line setup, use `paperless configure --llm-provider fm` or `make setup LLM_PROVIDER=fm`. For an existing configuration, change `provider = "fm"` in the `[llm]` section of `~/.paperless/config.toml` and restart Paperless. Paperless uses the `system` model and leaves the Ollama model in `llm.model` unchanged. `paperless doctor` checks the selected provider.
 
 Paperless calls `fm respond` directly, with document text passed through standard input and an enforced output schema. No `fm serve`, Ollama service, or Ollama model download is needed. The existing recipient, folder, filename, and retention policies still apply. Ollama-specific endpoint, context, reasoning, output, and keep-alive settings are ignored; `timeout_seconds` applies to all providers.
 
-Apple's on-device model has a smaller context window than the default Qwen configuration. Paperless counts tokens and shortens long document excerpts or filing context as needed; these documents always require review. A missing command, unavailable model, refusal, timeout, or invalid response falls back to local rules and is reported in processing progress. Select Ollama again in Setup to return to Qwen 3.5; a custom Ollama tag can be set through `llm.model` in the configuration.
+Apple's on-device model has a smaller context window than the default Qwen configuration. Paperless counts tokens and shortens long document excerpts or filing context as needed; these documents always require review. A missing command, unavailable model, refusal, timeout, or invalid response falls back to local rules and is reported in processing progress. Select Ollama again in Setup to return to the Ollama model in `llm.model`, which is Qwen 3.5 unless you set another tag in the configuration.
 
 ### Bonsai (PrismML)
 
@@ -317,6 +332,14 @@ paperless url                  # Print the configured dashboard URL
 ```
 
 Run `paperless help` for the complete command list.
+
+Homebrew manages its own background service. For a binary installed without Homebrew, `paperless service install` writes the LaunchAgent `com.paperless.scanner`. LaunchAgents written by earlier versions lack the search path for the Homebrew OCR tools; run these commands once to update one:
+
+```bash
+paperless service install
+paperless service stop
+paperless service start
+```
 
 ## Development
 

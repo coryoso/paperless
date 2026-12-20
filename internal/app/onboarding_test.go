@@ -136,7 +136,11 @@ func TestSetupProgressRejectsInvalidSteps(t *testing.T) {
 		{"127.0.0.1:1234", `{"step":"bad"}`, 400},
 		{"127.0.0.1:1234", `not json`, 400},
 	} {
-		p := &Processor{configPath: filepath.Join(t.TempDir(), "config.toml")}
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if _, err := config.Write(path, config.Default()); err != nil {
+			t.Fatal(err)
+		}
+		p := &Processor{configPath: path}
 		r := httptest.NewRequest("POST", "/api/setup/progress", strings.NewReader(tt.body))
 		r.RemoteAddr = tt.remote
 		w := httptest.NewRecorder()

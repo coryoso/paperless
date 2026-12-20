@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -50,6 +51,9 @@ type Paths struct {
 	StateDir    string `toml:"state_dir"`
 	ArchiveRoot string `toml:"archive_root"`
 }
+
+// maxSeconds limits the configurable intervals and timeouts to one day.
+const maxSeconds = 24 * 60 * 60
 
 type Service struct {
 	Host                 string `toml:"host"`
@@ -228,22 +232,49 @@ func Default() Config {
 	}
 }
 
-func Load(path string) (Config, error) {
-	cfg := Default()
+// ResolvePath returns the absolute location of a configuration file, using the
+// default location when path is empty.
+func ResolvePath(path string) string {
 	if strings.TrimSpace(path) == "" {
 		path = DefaultPath()
 	}
-	path = expand(path)
+	return expand(path)
+}
+
+// Load reads a configuration. Only the default location may be missing, so that
+// a first run works without any configuration; a missing file anywhere else is
+// most likely a mistyped path. The Makefile always passes --config, so the
+// default location is recognized by its path and not by whether it was given.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	path = ResolvePath(path)
 	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) {
+			return cfg, err
+		}
+		if path == ResolvePath("") {
 			return cfg, nil
 		}
-		return cfg, err
+		return cfg, fmt.Errorf("config file %s: %w; check the --config path, or create it with the init or configure command", path, os.ErrNotExist)
 	}
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return cfg, err
 	}
 	return cfg.Resolve()
+}
+
+// LoadOrCreate is Load for setup commands, which may be given a new path. It
+// writes the defaults to a missing explicit path and reports whether it did.
+func LoadOrCreate(path string) (cfg Config, created bool, err error) {
+	cfg, err = Load(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return cfg, false, err
+	}
+	if _, err := WriteDefault(path, Default(), false); err != nil {
+		return cfg, false, err
+	}
+	cfg, err = Load(path)
+	return cfg, true, err
 }
 
 func (c Config) Resolve() (Config, error) {
@@ -296,6 +327,22 @@ func (c Config) Resolve() (Config, error) {
 			return Config{}, err
 		}
 	}
+	if c.LLM.TimeoutSeconds == 0 {
+		c.LLM.TimeoutSeconds = 360
+	}
+	// The upper bound also keeps conversions to time.Duration from overflowing.
+	for _, setting := range []struct {
+		name  string
+		value int
+	}{
+		{"service.poll_seconds", c.Service.PollSeconds},
+		{"service.file_stability_seconds", c.Service.FileStabilitySeconds},
+		{"llm.timeout_seconds", c.LLM.TimeoutSeconds},
+	} {
+		if setting.value < 1 || setting.value > maxSeconds {
+			return Config{}, fmt.Errorf("%s must be between 1 and %d, got %d", setting.name, maxSeconds, setting.value)
+		}
+	}
 	if c.OCR.RenderDPI == 0 {
 		c.OCR.RenderDPI = 300
 	}
@@ -315,15 +362,10 @@ func (c Config) Resolve() (Config, error) {
 	if c.LLM.Provider != "ollama" && c.LLM.Provider != "fm" && c.LLM.Provider != "bonsai" {
 		return Config{}, fmt.Errorf("llm.provider must be ollama, fm, or bonsai")
 	}
-	if c.LLM.Provider == "fm" {
-		// fm exposes Apple's on-device model as system. Ignore any Ollama tag
-		// left in an existing configuration when only the provider is changed.
-		c.LLM.Model = "system"
-	} else if c.LLM.Model == "" || c.LLM.Model == "system" {
+	// llm.model always holds the Ollama model, whichever provider is selected, so
+	// switching providers preserves it. Earlier versions saved "system" for fm.
+	if c.LLM.Model == "" || c.LLM.Model == "system" {
 		c.LLM.Model = "qwen3.5:9b-q4_K_M"
-	}
-	if c.LLM.TimeoutSeconds == 0 {
-		c.LLM.TimeoutSeconds = 360
 	}
 	if c.LLM.ContextTokens == 0 {
 		c.LLM.ContextTokens = 16_384
@@ -363,11 +405,16 @@ func (c Config) Resolve() (Config, error) {
 	return c, nil
 }
 
+// ModelName returns the model used by the selected provider.
 func (c Config) ModelName() string {
-	if c.LLM.Provider == "bonsai" {
+	switch c.LLM.Provider {
+	case "bonsai":
 		return c.Bonsai.Model
+	case "fm":
+		return "system" // Apple's on-device model as exposed by the fm command.
+	default:
+		return c.LLM.Model
 	}
-	return c.LLM.Model
 }
 
 // DashboardURL returns the browser-facing URL for the configured service.
@@ -399,20 +446,86 @@ func (c Config) RuntimeDirs() []string {
 	}
 }
 
+// EnsureDirs creates the runtime folders. Folders holding scans, extracted text
+// or logs are private to the user. The inbox is not, because a separate scanner
+// account may write to it over SMB.
 func (c Config) EnsureDirs() error {
-	for _, dir := range c.RuntimeDirs() {
+	for _, dir := range []string{c.Paths.Inbox, c.Paths.Archive} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{
+		c.Paths.Raw,
+		c.Paths.Processing,
+		c.Paths.Review,
+		c.Paths.Rejected,
+		c.Paths.Duplicates,
+		c.Paths.Logs,
+		c.Paths.StateDir,
+	} {
+		if err := c.EnsurePrivateDir(dir); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func WriteDefault(path string, cfg Config, force bool) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		path = DefaultPath()
+// EnsurePrivateDir creates dir for the current user only and tightens an
+// existing one. A folder that contains the inbox, the documents directory or
+// the home directory keeps its permissions, since restricting it would also cut
+// off access to those.
+func (c Config) EnsurePrivateDir(dir string) error {
+	// Restrict the folder only after creating it: MkdirAll applies its mode to
+	// missing parents too, and those may hold a shared inbox.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
-	path = expand(path)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	for _, shared := range []string{c.Paths.Inbox, c.Paths.ArchiveRoot, homeDir()} {
+		if shared != "" && containsPath(info, shared) {
+			slog.Warn("folder stays readable by other users because it contains a shared folder", "folder", dir, "contains", shared)
+			return nil
+		}
+	}
+	// Some volumes do not support permissions, and the folder may belong to
+	// another user. Neither should stop an installation that already works.
+	if err := os.Chmod(dir, info.Mode().Perm()&0o700); err != nil {
+		slog.Warn("could not make folder private", "folder", dir, "error", err)
+	}
+	return nil
+}
+
+// containsPath reports whether dir is path or one of its ancestors. It compares
+// files rather than names, as paths may differ in case or go through symlinks.
+func containsPath(dir os.FileInfo, path string) bool {
+	paths := []string{path}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		paths = append(paths, resolved)
+	}
+	for _, path := range paths {
+		for {
+			if info, err := os.Stat(path); err == nil && os.SameFile(dir, info) {
+				return true
+			}
+			parent := filepath.Dir(path)
+			if parent == path {
+				break
+			}
+			path = parent
+		}
+	}
+	return false
+}
+
+func WriteDefault(path string, cfg Config, force bool) (string, error) {
+	path = ResolvePath(path)
 	if _, err := os.Stat(path); err == nil && !force {
 		return "", fmt.Errorf("config already exists: %s", path)
 	}
@@ -422,10 +535,7 @@ func WriteDefault(path string, cfg Config, force bool) (string, error) {
 // Write atomically replaces a Paperless configuration file. It is used by the
 // guided local setup as well as the command-line configure flow.
 func Write(path string, cfg Config) (string, error) {
-	if strings.TrimSpace(path) == "" {
-		path = DefaultPath()
-	}
-	path = expand(path)
+	path = ResolvePath(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
@@ -464,15 +574,20 @@ func Write(path string, cfg Config) (string, error) {
 	return path, nil
 }
 
+// expand makes a path absolute. Only a path that starts with ~/ or a variable
+// such as $HOME has its variables expanded; a dollar sign anywhere else is part
+// of a folder name. Expanded paths are absolute and therefore stay unchanged
+// when they are saved, reloaded or resolved again.
 func expand(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return ""
 	}
-	if strings.HasPrefix(path, "~/") {
-		path = filepath.Join(homeDir(), path[2:])
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		path = filepath.Join(homeDir(), os.ExpandEnv(rest))
+	} else if strings.HasPrefix(path, "$") {
+		path = os.ExpandEnv(path)
 	}
-	path = os.ExpandEnv(path)
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return path

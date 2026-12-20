@@ -118,7 +118,8 @@ func (p *Processor) handleChooseDocumentsDirectoryAPI(w http.ResponseWriter, r *
 		writeAPIError(w, err, http.StatusBadRequest)
 		return
 	}
-	cfg, err := config.Load(p.configPath)
+	// Choosing the folder is the step that first saves a configuration.
+	cfg, _, err := config.LoadOrCreate(p.configPath)
 	if err != nil {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return

@@ -107,9 +107,12 @@ func run(args []string) error {
 		if err := fs.Parse(commandArgs); err != nil {
 			return err
 		}
-		cfg, err := config.Load(*configPath)
+		cfg, created, err := config.LoadOrCreate(*configPath)
 		if err != nil {
 			return err
+		}
+		if created {
+			fmt.Printf("Wrote config: %s\n", config.ResolvePath(*configPath))
 		}
 		if !*skipInstall {
 			if err := app.InstallRuntimeDependencies(context.Background(), cfg, *configPath, os.Stdout, os.Stderr); err != nil {

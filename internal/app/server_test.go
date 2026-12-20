@@ -241,7 +241,6 @@ func TestDashboardReportsFMWithEmptyArchive(t *testing.T) {
 	cfg := testServerConfig(t.TempDir())
 	cfg.Policy.KnownFolders = nil
 	cfg.LLM.Provider = "fm"
-	cfg.LLM.Model = "system"
 	cfg.LLM.Enabled = true
 	processor, cleanup, err := newProcessor(t.Context(), cfg)
 	if err != nil {

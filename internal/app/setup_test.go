@@ -34,7 +34,11 @@ func TestValidateDocumentsDirectoryRejectsURL(t *testing.T) {
 }
 
 func TestChooseDocumentsDirectoryPersistsConfigAndRequestsRestart(t *testing.T) {
-	documents := t.TempDir()
+	// A dollar sign in a folder name must not be expanded as a variable.
+	documents := filepath.Join(t.TempDir(), "Cash $money")
+	if err := os.Mkdir(documents, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	p := &Processor{
 		cfg:        config.Default(),
