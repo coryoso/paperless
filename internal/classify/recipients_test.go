@@ -208,12 +208,12 @@ func TestApprovedRoutingIsScopedAndRespectsProfileBoundaries(t *testing.T) {
 		{Sender: "merchant", Recipient: "alex-example", RecipientScope: "sole_proprietor", Folder: "Business", Approvals: 20},
 		{Sender: "merchant", Recipient: "alex-example", RecipientScope: "personal", Folder: "Misc/Alpha", Approvals: 2},
 	}
-	c := ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Misc/Alpha", "Business"}, history, nil)
+	c := ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Misc/Alpha", "Business"}, Learned{History: history}, nil)
 	if c.SuggestedFolder != "Misc/Alpha" || !strings.Contains(strings.Join(c.Reasons, " "), "learned from approvals") {
 		t.Fatalf("routing=%+v", c)
 	}
 	history = append(history, RoutingExample{Sender: "merchant", Recipient: "alex-example", RecipientScope: "personal", Folder: "Misc/Beta", Approvals: 2})
-	c = ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Misc/Alpha", "Misc/Beta", "Business"}, history, nil)
+	c = ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Misc/Alpha", "Misc/Beta", "Business"}, Learned{History: history}, nil)
 	if c.SuggestedFolder != "" {
 		t.Fatalf("conflicting history must require destination review: %+v", c)
 	}
@@ -257,7 +257,7 @@ func TestClassificationSendsLayoutToModelAndGroundsAgainstReadingText(t *testing
 	cfg := config.Default()
 	cfg.LLM.Endpoint = server.URL
 	cfg.LLM.Enabled = true
-	c := ClassifyWithHistory(t.Context(), cfg, "Merchant\nHerrn Alex Example\nMusterweg 1\n12345 Berlin\nRechnung 06.09.2026", "scan.pdf", time.Now(), []string{"Personal"}, nil, nil, markdown)
+	c := ClassifyWithHistory(t.Context(), cfg, "Merchant\nHerrn Alex Example\nMusterweg 1\n12345 Berlin\nRechnung 06.09.2026", "scan.pdf", time.Now(), []string{"Personal"}, Learned{}, nil, markdown)
 	if len(requests) != 2 {
 		t.Fatalf("model calls=%d", len(requests))
 	}

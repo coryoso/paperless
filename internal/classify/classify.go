@@ -102,14 +102,17 @@ func Classify(ctx context.Context, cfg config.Config, text, sourceFilename strin
 }
 
 func ClassifyWithProgress(ctx context.Context, cfg config.Config, text, sourceFilename string, scanDate time.Time, folders []string, reporter progress.Reporter) Classification {
-	return ClassifyWithHistory(ctx, cfg, text, sourceFilename, scanDate, folders, nil, reporter)
+	return ClassifyWithHistory(ctx, cfg, text, sourceFilename, scanDate, folders, Learned{}, reporter)
 }
 
-func ClassifyWithHistory(ctx context.Context, cfg config.Config, text, sourceFilename string, scanDate time.Time, folders []string, history []RoutingExample, reporter progress.Reporter, layout ...string) Classification {
+func ClassifyWithHistory(ctx context.Context, cfg config.Config, text, sourceFilename string, scanDate time.Time, folders []string, learned Learned, reporter progress.Reporter, layout ...string) Classification {
 	reporter.Info("classify", "rules", "Running local classification rules.", 0, 0, 88)
 	base := deterministic(cfg, text, sourceFilename, scanDate, folders)
-	examples := relevantExamples(base, history, folders, cfg)
-	applyLearnedRouting(&base, examples)
+	if learned.Folders == nil {
+		learned.Folders = folders
+	}
+	examples := promptExamples(base, learned, cfg)
+	applyLearnedRouting(&base, learned, cfg)
 	if !cfg.LLM.Enabled {
 		reporter.Info("classify", "complete", "Using local rules because model classification is disabled.", 0, 0, 94)
 		return PreferSavedRecipient(base, cfg)
@@ -138,7 +141,7 @@ func ClassifyWithHistory(ctx context.Context, cfg config.Config, text, sourceFil
 	}
 	reporter.Info("classify", "merge", "Merging "+cfg.LLM.Provider+" suggestion with local policy rules.", 0, 0, 95)
 	out := merge(base, llm, cfg, text, scanDate, folders)
-	applyLearnedRouting(&out, relevantExamples(out, history, folders, cfg))
+	applyLearnedRouting(&out, learned, cfg)
 	validateRecipientFolder(&out, cfg)
 	return PreferSavedRecipient(out, cfg)
 }

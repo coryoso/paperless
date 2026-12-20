@@ -58,7 +58,7 @@ func addresseeProfile(name string, profiles []config.RecipientProfile) (config.R
 // ApplyAddressee files a letter for the party printed in its address window. It
 // runs after text-based classification, which can mistake a caseworker, the
 // sender or a person in care of a company for the recipient.
-func ApplyAddressee(c Classification, d document.Document, cfg config.Config, text string, folders []string, history []RoutingExample) Classification {
+func ApplyAddressee(c Classification, d document.Document, cfg config.Config, text string, learned Learned) Classification {
 	facts := readLetter(d)
 	name := windowRecipient(facts.Recipient)
 	if name == "" || businessRecipientContext(text, Slug(name)) != "" {
@@ -80,7 +80,7 @@ func ApplyAddressee(c Classification, d document.Document, cfg config.Config, te
 	// Business matters addressed to a person can belong to either capacity.
 	c.RecipientNeedsReview = profile.Scope == "personal" && businessObligation(text)
 	if before.Recipient != c.Recipient || before.RecipientScope != c.RecipientScope {
-		applyLearnedRouting(&c, relevantExamples(c, history, folders, cfg))
+		applyLearnedRouting(&c, learned, cfg)
 	}
 	validateRecipientFolder(&c, cfg)
 	return c

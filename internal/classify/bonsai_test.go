@@ -90,7 +90,7 @@ func TestBonsaiClassificationPreservesLocalPoliciesAndContext(t *testing.T) {
 	cfg.RecipientProfiles = []config.RecipientProfile{{Name: "Alex Example", Scope: "personal", Aliases: []string{"A. Example"}, FolderPrefix: "Tax"}}
 	text := "Finanzamt\nHerrn Alex Example\n25.02.2026\nEinkommensteuerbescheid"
 	var events []progress.Event
-	result := ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Tax/2026"}, nil, func(e progress.Event) { events = append(events, e) }, "# Letter\n"+text)
+	result := ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Tax/2026"}, Learned{}, func(e progress.Event) { events = append(events, e) }, "# Letter\n"+text)
 	if result.Source != "bonsai" || result.PhysicalOriginalAction != "review" || result.RecipientScope != "personal" || result.SuggestedFolder != "Tax/2026" {
 		t.Fatalf("result=%+v", result)
 	}

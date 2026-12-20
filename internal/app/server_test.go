@@ -282,13 +282,13 @@ func TestFinalPathStaysInsideArchiveRoot(t *testing.T) {
 	base := t.TempDir()
 	cfg := testServerConfig(base)
 	processor := &Processor{cfg: cfg}
-	if _, err := processor.finalPath("../outside", "scan.pdf"); err == nil {
+	if _, err := processor.archiveDestination("../outside", "scan.pdf"); err == nil {
 		t.Fatal("expected traversal folder to be rejected")
 	}
-	if _, err := processor.finalPath(filepath.Join(base, "outside"), "scan.pdf"); err == nil {
+	if _, err := processor.archiveDestination(filepath.Join(base, "outside"), "scan.pdf"); err == nil {
 		t.Fatal("expected absolute folder to be rejected")
 	}
-	path, err := processor.finalPath("Taxes/2026", "letter.pdf")
+	path, err := processor.archiveDestination("Taxes/2026", "letter.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}

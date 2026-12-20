@@ -15,7 +15,7 @@ import (
 	"paperless/internal/progress"
 )
 
-func (p *Processor) classifyDocument(ctx context.Context, text, filename string, date time.Time, folders []string, reporter progress.Reporter, documents ...document.Document) classify.Classification {
+func (p *Processor) classifyDocument(ctx context.Context, text, filename string, date time.Time, folders []string, similar []classify.RoutingExample, reporter progress.Reporter, documents ...document.Document) classify.Classification {
 	cfg := p.cfg
 	profiles, err := p.store.RecipientProfiles(ctx)
 	if err != nil {
@@ -35,8 +35,15 @@ func (p *Processor) classifyDocument(ctx context.Context, text, filename string,
 	for _, row := range rows {
 		history = append(history, classify.RoutingExample{Sender: row.Sender, Recipient: row.Recipient, RecipientScope: row.RecipientScope, Folder: row.Folder, Filename: fmt.Sprint(row.Filename), Approvals: row.Approvals})
 	}
+	learned := classify.Learned{Folders: folders, History: history, Similar: similar}
 	folders = classify.RecipientFolders(cfg, text, folders)
-	candidates := classify.LearnedFolders(cfg, text, history, folders)
+	sender := ""
+	for _, d := range documents {
+		if d.Unified != nil && len(d.Unified.Sender.Names) > 0 {
+			sender = d.Unified.Sender.Names[0]
+		}
+	}
+	candidates := classify.LearnedFolders(cfg, text, sender, learned)
 	for _, folder := range candidateFolders(text, folders, 24) {
 		if !containsFolder(candidates, folder) {
 			candidates = append(candidates, folder)
@@ -47,9 +54,9 @@ func (p *Processor) classifyDocument(ctx context.Context, text, filename string,
 	for _, d := range documents {
 		layout = append(layout, d.ModelJSON())
 	}
-	c := classify.ClassifyWithHistory(ctx, cfg, text, filename, date, candidates, history, reporter, layout...)
+	c := classify.ClassifyWithHistory(ctx, cfg, text, filename, date, candidates, learned, reporter, layout...)
 	for _, d := range documents {
-		c = classify.ApplyAddressee(c, d, cfg, text, folders, history)
+		c = classify.ApplyAddressee(c, d, cfg, text, learned)
 	}
 	if err != nil || historyErr != nil || addressErr != nil {
 		c.RecipientNeedsReview = true

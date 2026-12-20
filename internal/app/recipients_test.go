@@ -67,7 +67,7 @@ func TestReviewApprovalTeachesRecipientScopedRoutingAfterRestart(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		folders = append(folders, strings.Repeat("Z", i+1))
 	}
-	c = p.classifyDocument(t.Context(), "Merchant\nHerrn Alex Example\nMusterweg 1\n12345 Berlin\nRechnung 12.03.2026", "scan.pdf", time.Now(), folders, nil)
+	c = p.classifyDocument(t.Context(), "Merchant\nHerrn Alex Example\nMusterweg 1\n12345 Berlin\nRechnung 12.03.2026", "scan.pdf", time.Now(), folders, nil, nil)
 	if c.SuggestedFolder != "Misc/Alpha" {
 		t.Fatalf("learned destination omitted after restart: %+v", c)
 	}
@@ -126,7 +126,7 @@ func TestSavedAddressAssociationReachesClassificationAfterRestart(t *testing.T) 
 	}
 	defer cleanup()
 	text := "Herrn Seller Example\nSenderweg 1\n54321 Hamburg\n\nAlex Example\nMusterweg 12\n12345 Berlin\n\nRechnung"
-	c := p.classifyDocument(t.Context(), text, "scan.pdf", time.Now(), []string{"Personal"}, nil)
+	c := p.classifyDocument(t.Context(), text, "scan.pdf", time.Now(), []string{"Personal"}, nil, nil)
 	if c.Recipient != "alex-example" || c.RecipientProfileID == 0 || c.RecipientAddress != "Musterweg 12\n12345 Berlin" {
 		t.Fatalf("saved association not used: %+v", c)
 	}

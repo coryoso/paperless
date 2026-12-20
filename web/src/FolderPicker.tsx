@@ -2,6 +2,40 @@ import { ChevronRight, FolderArchive } from "lucide-react";
 import { useState } from "react";
 import { changeFolderPart, folderChildren, usesOtherDirectory } from "./review";
 
+export function FolderSuggestions({
+  options,
+  value,
+  onChange,
+}: {
+  options: { folder: string; reason: string }[];
+  value: string;
+  onChange: (folder: string) => void;
+}) {
+  if (!options.length) return null;
+  return (
+    <div className="folder-suggestions" role="group" aria-label="Suggestions">
+      <span>
+        {options.length > 1 ? "Suggested folders" : "Suggested folder"}
+      </span>
+      {options.map(({ folder, reason }) => (
+        <button
+          type="button"
+          key={folder}
+          className="folder-suggestion"
+          aria-pressed={folder === value}
+          onClick={() => onChange(folder)}
+        >
+          <FolderArchive aria-hidden="true" />
+          <span>
+            <strong>{folder}</strong>
+            {reason && <small title={reason}>{reason}</small>}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function FolderPicker({
   folders,
   value,

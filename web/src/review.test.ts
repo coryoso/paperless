@@ -87,3 +87,27 @@ test("delete confirmation names failed documents and filed copies", () => {
     deletePrompt({ status: "failed", final_path: "/archive/a.pdf" }),
   ).toContain("already saved in your archive stays there");
 });
+
+test("offers the suggested folder first and one different alternative", async () => {
+  const { folderOptions } = await import("./review");
+  const ranking = (folder: string) => ({
+    folder,
+    confidence: 0.5,
+    reason: folder,
+  });
+  expect(
+    folderOptions({
+      suggested_folder: "Fines",
+      folder_rankings: [ranking("Tax"), ranking("Fines"), ranking("Home")],
+    }).map((option) => option.folder),
+  ).toEqual(["Fines", "Tax"]);
+  expect(
+    folderOptions({
+      suggested_folder: "",
+      folder_rankings: [ranking("Tax"), ranking("Home")],
+    }).map((option) => option.folder),
+  ).toEqual(["Tax", "Home"]);
+  expect(folderOptions({ suggested_folder: "", folder_rankings: [] })).toEqual(
+    [],
+  );
+});

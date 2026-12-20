@@ -47,7 +47,7 @@ func TestFMClassificationAndPolicyMerge(t *testing.T) {
 	cfg.RecipientProfiles = []config.RecipientProfile{{Name: "Alex Example", Scope: "personal", Aliases: []string{"A. Example"}, FolderPrefix: "Tax"}}
 	text := "Finanzamt\nHerrn Alex Example\n25.02.2026\nEinkommensteuerbescheid"
 	var events []progress.Event
-	result := ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Tax/2026"}, nil, func(event progress.Event) { events = append(events, event) }, "# Letter\n"+text)
+	result := ClassifyWithHistory(t.Context(), cfg, text, "scan.pdf", time.Now(), []string{"Tax/2026"}, Learned{}, func(event progress.Event) { events = append(events, event) }, "# Letter\n"+text)
 	if result.Source != "fm" || result.PhysicalOriginalAction != "review" || result.RecipientScope != "personal" || result.SuggestedFolder != "Tax/2026" {
 		t.Fatal(result)
 	}

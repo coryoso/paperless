@@ -24,11 +24,12 @@ import { api } from "./api";
 import { createDashboardLoader, startDashboardRefresh } from "./refresh";
 import {
   deletePrompt,
+  folderOptions,
   recipientScopes,
   savedRecipientChoice,
   splitAddresses,
 } from "./review";
-import { FolderPicker } from "./FolderPicker";
+import { FolderPicker, FolderSuggestions } from "./FolderPicker";
 import { TextPreview } from "./TextPreview";
 import {
   identityText,
@@ -43,6 +44,7 @@ import { SimilarDocuments } from "./SimilarDocuments";
 import { Settings } from "./Settings";
 import type {
   Dashboard,
+  Destination,
   Job,
   OCRPage,
   ProgressEvent,
@@ -1297,6 +1299,33 @@ function JobDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [job.id]);
 
+  // Show the name the file will really get before it is saved.
+  const [destination, setDestination] = useState<Destination | null>(null);
+  const hasArchive = Boolean(job.final_path);
+  useEffect(() => {
+    setDestination(null);
+    if (!needsReview || !folder.trim() || !filename.trim()) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api
+        .destination(
+          job.id,
+          {
+            folder,
+            filename,
+            ...(hasArchive ? { archive_mode: archiveMode } : {}),
+          },
+          controller.signal,
+        )
+        .then(setDestination)
+        .catch(() => {}); // Approving reports a folder or name that cannot be used.
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [job.id, needsReview, folder, filename, archiveMode, hasArchive]);
+
   const approve = async () => {
     setSaving(true);
     setError("");
@@ -1591,6 +1620,11 @@ function JobDetail({
                   </>
                 )}
               </div>
+              <FolderSuggestions
+                options={folderOptions(classification)}
+                value={folder}
+                onChange={setFolder}
+              />
               <FolderPicker
                 key={job.id}
                 folders={folders}
@@ -1607,10 +1641,16 @@ function JobDetail({
               <div className="resolved-path">
                 <Archive />{" "}
                 <span>
-                  {archiveRoot}
-                  {folder ? `/${folder}` : ""}/{filename}
+                  {destination?.path ??
+                    `${archiveRoot}${folder ? `/${folder}` : ""}/${filename}`}
                 </span>
               </div>
+              {destination?.renamed && (
+                <p className="name-taken" role="status">
+                  Another file already has this name. It stays as it is, and
+                  this document is saved with a number added.
+                </p>
+              )}
               {job.final_path && (
                 <div className="archive-choice">
                   <span className="eyebrow">Previously saved file</span>

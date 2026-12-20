@@ -36,6 +36,30 @@ export function changeFolderPart(
     .join("/");
 }
 
+// The suggested folder and its best alternative, without repeating one folder.
+export function folderOptions(
+  classification: Pick<
+    import("./types").Classification,
+    "suggested_folder" | "folder_rankings"
+  >,
+): { folder: string; reason: string }[] {
+  const rankings = classification.folder_rankings ?? [];
+  const suggested = classification.suggested_folder;
+  return [
+    ...(suggested
+      ? [
+          rankings.find((ranking) => ranking.folder === suggested) ?? {
+            folder: suggested,
+            reason: "",
+          },
+        ]
+      : []),
+    ...rankings.filter((ranking) => ranking.folder !== suggested),
+  ]
+    .slice(0, 2)
+    .map(({ folder, reason }) => ({ folder, reason }));
+}
+
 export function usesOtherDirectory(folder: string, folders: string[]): boolean {
   return (
     folder !== "" &&
