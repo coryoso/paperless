@@ -11,11 +11,19 @@ import (
 	"unicode/utf16"
 )
 
-// pdfImage holds losslessly compressed pixels in PNG's row format, which PDF
-// readers decode natively.
+// pdfImage holds losslessly compressed pixels in PNG's row format, or a JPEG. PDF
+// readers decode both natively.
 type pdfImage struct {
 	width, height, components int
+	jpeg                      bool
 	data                      []byte
+}
+
+func (p pdfImage) colorSpace() string {
+	if p.components == 1 {
+		return "/DeviceGray"
+	}
+	return "/DeviceRGB"
 }
 
 func readPDFImage(path string) (pdfImage, error) {
@@ -79,8 +87,8 @@ func pngStream(raw []byte) (pdfImage, bool) {
 
 const glyphsPerFont = 255
 
-// searchablePagePDF shows the cleaned page unchanged with invisible, selectable
-// text over it. Each font maps up to 255 characters to Unicode through a ToUnicode
+// searchablePagePDF shows the cleaned page with invisible, selectable text over
+// it. Each font maps up to 255 characters to Unicode through a ToUnicode
 // table, so any script can be searched without embedding a font file.
 func searchablePagePDF(img pdfImage, words []pageWord, dpi int) []byte {
 	if dpi <= 0 {
@@ -148,12 +156,12 @@ func searchablePagePDF(img pdfImage, words []pageWord, dpi int) []byte {
 	object(fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> /Font << %s>> >> >>", pageWidth, pageHeight, fonts.String()), nil)
 	compressed := deflate(content.Bytes())
 	object(fmt.Sprintf("<< /Length %d /Filter /FlateDecode >>", len(compressed)), compressed)
-	space := "/DeviceRGB"
-	if img.components == 1 {
-		space = "/DeviceGray"
+	filter := "/DCTDecode"
+	if !img.jpeg {
+		filter = fmt.Sprintf("/FlateDecode /DecodeParms << /Predictor 15 /Colors %d /BitsPerComponent 8 /Columns %d >>", img.components, img.width)
 	}
-	object(fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors %d /BitsPerComponent 8 /Columns %d >> /Length %d >>",
-		img.width, img.height, space, img.components, img.width, len(img.data)), img.data)
+	object(fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 /Filter %s /Length %d >>",
+		img.width, img.height, img.colorSpace(), filter, len(img.data)), img.data)
 	for i := 0; i < fontCount; i++ {
 		used := characters[i*glyphsPerFont : min(len(characters), (i+1)*glyphsPerFont)]
 		widths := strings.TrimSpace(strings.Repeat("500 ", len(used)))

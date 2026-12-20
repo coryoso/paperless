@@ -18,8 +18,8 @@ import (
 
 const pngSignature = "\x89PNG\r\n\x1a\n"
 
-// savePagePNG stores a page as an opaque 8-bit image. Searchable PDFs embed its
-// compressed pixels unchanged, so they must also suit PDF viewers.
+// savePagePNG stores a page as an opaque 8-bit image. Searchable PDFs may
+// embed its compressed pixels unchanged, so they must also suit PDF viewers.
 func savePagePNG(path string, img image.Image) error {
 	encoded, err := encodePagePNG(img)
 	if err != nil {
@@ -30,11 +30,7 @@ func savePagePNG(path string, img image.Image) error {
 
 func encodePagePNG(img image.Image) ([]byte, error) {
 	if _, gray := img.(*image.Gray); !gray {
-		bounds := img.Bounds()
-		opaque := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
-		draw.Draw(opaque, opaque.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-		draw.Draw(opaque, opaque.Bounds(), img, bounds.Min, draw.Over)
-		img = opaque
+		img = opaqueImage(img)
 	}
 	var buffer bytes.Buffer
 	// The pixels are compressed again below, so only the row filters matter here.
@@ -66,6 +62,15 @@ func encodePagePNG(img image.Image) ([]byte, error) {
 	}
 	writePNGChunk(out, "IEND", nil)
 	return out.Bytes(), nil
+}
+
+// opaqueImage shows transparent pixels on white paper.
+func opaqueImage(img image.Image) *image.RGBA {
+	bounds := img.Bounds()
+	opaque := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(opaque, opaque.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	draw.Draw(opaque, opaque.Bounds(), img, bounds.Min, draw.Over)
+	return opaque
 }
 
 func writePNGChunk(out *bytes.Buffer, kind string, body []byte) {

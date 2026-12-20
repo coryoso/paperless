@@ -158,11 +158,10 @@ func (p *Processor) handlePageSelection(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, 200, map[string]any{"pages": choices})
 }
-func (p *Processor) selectedPDF(ctx context.Context, job sqlc.Job) (string, int, error) {
-	choices, err := p.pageChoices(ctx, job)
-	if err != nil {
-		return "", 0, err
-	}
+
+// keptPages lists the included pages in their saved order, and reports whether
+// that is the complete document unchanged.
+func keptPages(choices []pageChoice) (string, int, bool) {
 	keep := []string{}
 	originalOrder := true
 	for i, v := range choices {
@@ -171,8 +170,16 @@ func (p *Processor) selectedPDF(ctx context.Context, job sqlc.Job) (string, int,
 			keep = append(keep, strconv.Itoa(v.Page))
 		}
 	}
-	if len(keep) == len(choices) && originalOrder {
-		return job.CurrentPath, len(keep), nil
+	return strings.Join(keep, ","), len(keep), len(keep) == len(choices) && originalOrder
+}
+func (p *Processor) selectedPDF(ctx context.Context, job sqlc.Job) (string, int, error) {
+	choices, err := p.pageChoices(ctx, job)
+	if err != nil {
+		return "", 0, err
+	}
+	keep, count, complete := keptPages(choices)
+	if complete {
+		return job.CurrentPath, count, nil
 	}
 	dir := filepath.Join(p.cfg.Paths.Processing, job.ID)
 	if err = os.MkdirAll(dir, 0755); err != nil {
@@ -186,11 +193,11 @@ func (p *Processor) selectedPDF(ctx context.Context, job sqlc.Job) (string, int,
 	temp.Close()
 	os.Remove(path)
 	// Keep the complete searchable PDF and raw scan intact until approval.
-	if e := ocr.RunQPDF(ctx, path, job.CurrentPath, "--pages", ".", strings.Join(keep, ","), "--"); e != nil {
+	if e := ocr.RunQPDF(ctx, path, job.CurrentPath, "--pages", ".", keep, "--"); e != nil {
 		os.Remove(path)
 		return "", 0, fmt.Errorf("select PDF pages: %w", e)
 	}
-	return path, len(keep), nil
+	return path, count, nil
 }
 func (p *Processor) handleSelectedPDF(w http.ResponseWriter, r *http.Request) {
 	p.pagesMu.Lock()
@@ -204,14 +211,28 @@ func (p *Processor) handleSelectedPDF(w http.ResponseWriter, r *http.Request) {
 		serveLocalFile(w, r, job.CurrentPath)
 		return
 	}
+	choices, err := p.pageChoices(r.Context(), job)
+	if err != nil {
+		writeAPIError(w, err, 500)
+		return
+	}
+	keep, _, complete := keptPages(choices)
+	if complete {
+		serveLocalFile(w, r, job.CurrentPath)
+		return
+	}
+	// qpdf gives every file it writes a new ID, so the tag describes the source and
+	// the selection instead. It is weak because the bytes are not identical.
+	source, err := sha256File(job.CurrentPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	path, _, err := p.selectedPDF(r.Context(), job)
 	if err != nil {
 		writeAPIError(w, err, 500)
 		return
 	}
-	if path != job.CurrentPath {
-		defer os.Remove(path)
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	serveLocalFile(w, r, path)
+	defer os.Remove(path)
+	serveTaggedFile(w, r, path, fmt.Sprintf(`W/"%s-%s"`, source, keep))
 }
