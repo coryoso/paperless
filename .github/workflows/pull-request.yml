@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: pull-request-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # A label added while the first run is labelling must not cancel it.
+  cancel-in-progress: false
 
 # Both jobs only read PR metadata; they never check out or execute pull request code.
 jobs:
@@ -31,10 +32,32 @@ jobs:
 
   check:
     name: Release category
+    needs: label
+    # Labelling is skipped for label events and forks; check the labels regardless.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      pull-requests: read
     steps:
-      # Fails unless the title is a Conventional Commit (feat:, fix:, chore(web):, ...)
-      # or the PR carries a label from one of the release categories.
-      - name: Check the release category
-        uses: release-drafter/release-drafter/check-pr@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
+      # Fails unless the PR has a label from a section in .github/release.yml. Reads the
+      # current labels, because the event payload predates the ones the job above adds.
+      - name: Check the release label
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const accepted = [
+              'breaking', 'feature', 'enhancement', 'fix', 'bug', 'performance',
+              'dependencies', 'documentation', 'maintenance', 'skip-changelog',
+            ];
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: context.payload.pull_request.number,
+            });
+            const labels = pr.labels.map(label => label.name);
+            core.info(`Labels: ${labels.join(', ') || 'none'}`);
+            if (!labels.some(label => accepted.includes(label))) {
+              core.setFailed(
+                `No release label. Use a title such as "feat: ..." or "fix: ...", or add one of: ${accepted.join(', ')}.`,
+              );
+            }
