@@ -1,0 +1,40 @@
+name: Pull Request
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Both jobs only read PR metadata; they never check out or execute pull request code.
+jobs:
+  label:
+    name: Label
+    # Pull requests from forks get a read-only token, so they cannot be labelled.
+    if: >-
+      github.event.action != 'labeled' && github.event.action != 'unlabeled' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Sync release labels
+        uses: release-drafter/release-drafter/autolabeler@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
+
+  check:
+    name: Release category
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Fails unless the title is a Conventional Commit (feat:, fix:, chore(web):, ...)
+      # or the PR carries a label from one of the release categories.
+      - name: Check the release category
+        uses: release-drafter/release-drafter/check-pr@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0

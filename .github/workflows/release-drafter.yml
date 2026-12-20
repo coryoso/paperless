@@ -1,0 +1,57 @@
+name: Release Drafter
+
+# Keeps one draft release in sync with main. Publishing it on the Releases page
+# starts release.yml, which builds the archives and updates the Homebrew formula.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-drafter
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: Draft release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Update the draft and its version
+        id: drafter
+        uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
+        with:
+          # Target the branch, not this run's SHA: a SHA target shows up on the Releases page as a
+          # detached commit instead of main. Every push to main re-runs this job, so main's head
+          # is what the draft's notes describe.
+          commitish: main
+
+      # Replace Release Drafter's body with GitHub's own generated notes (same as
+      # "Generate release notes" on the Releases page, grouped by .github/release.yml).
+      - name: Generate release notes
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          RELEASE_ID: ${{ steps.drafter.outputs.id }}
+          TAG: ${{ steps.drafter.outputs.tag_name }}
+        with:
+          script: |
+            const { data } = await github.rest.repos.generateReleaseNotes({
+              ...context.repo,
+              tag_name: process.env.TAG,
+              target_commitish: context.sha,
+            });
+            await github.rest.repos.updateRelease({
+              ...context.repo,
+              release_id: Number(process.env.RELEASE_ID),
+              // Re-send the tag: a body-only update resets a draft's tag to "untagged-…", so the
+              // next drafter run (filtered by tag-prefix "v") wouldn't find it and creates a duplicate.
+              tag_name: process.env.TAG,
+              body: data.body,
+            });

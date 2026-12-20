@@ -23,11 +23,21 @@ poll_seconds = 5
 file_stability_seconds = 10
 
 [ocr]
+# "ocria" reads scans with OCRia-nano once it is installed (Settings > Text
+# recognition, or `paperless ocr install`) and uses Tesseract until then.
+engine = "ocria"
 languages = ["deu", "eng"]
 render_dpi = 300
 crop_content = true
 crop_padding_pixels = 30
 min_crop_confidence = 0.75
+
+# "d1" labels text blocks, recognizes receipts and double-checks subjects with
+# Liquid AI's d1-2B once it is installed (Settings > Block labels, or
+# `paperless labels install`, 1.9 GB). "bonsai" labels blocks with Bonsai only.
+[labels]
+engine = "d1"
+endpoint = "" # optional: a local llama.cpp server already running a decision model
 
 # Set provider to "bonsai" for PrismML Bonsai, or "fm" for Apple Foundation Models via the local fm command.
 # fm uses the system model; only enabled and timeout_seconds below also apply.

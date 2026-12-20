@@ -28,11 +28,12 @@ type DocumentEmbedding struct {
 }
 
 type DocumentPage struct {
-	JobID          string `json:"job_id"`
-	Page           int64  `json:"page"`
-	SuggestedBlank int64  `json:"suggested_blank"`
-	Excluded       int64  `json:"excluded"`
-	Reason         string `json:"reason"`
+	JobID          string        `json:"job_id"`
+	Page           int64         `json:"page"`
+	SuggestedBlank int64         `json:"suggested_blank"`
+	Excluded       int64         `json:"excluded"`
+	Reason         string        `json:"reason"`
+	Position       sql.NullInt64 `json:"position"`
 }
 
 type EmbeddingChunk struct {
@@ -58,6 +59,17 @@ type Folder struct {
 	FirstSeen     string `json:"first_seen"`
 	LastSeen      string `json:"last_seen"`
 	ApprovedCount int64  `json:"approved_count"`
+}
+
+type Goqite struct {
+	ID       string `json:"id"`
+	Created  string `json:"created"`
+	Updated  string `json:"updated"`
+	Queue    string `json:"queue"`
+	Body     []byte `json:"body"`
+	Timeout  string `json:"timeout"`
+	Received int64  `json:"received"`
+	Priority int64  `json:"priority"`
 }
 
 type Job struct {

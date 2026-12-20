@@ -83,7 +83,18 @@ export const api = {
         ...(enabled === undefined ? {} : { enabled }),
       }),
     }),
-  installBonsai,
+  installBonsai: (onProgress: (message: string) => void) =>
+    streamInstall("/api/setup/bonsai/install", onProgress),
+  installOCR: (onProgress: (message: string) => void) =>
+    streamInstall("/api/setup/ocr/install", onProgress),
+  installLabels: (onProgress: (message: string) => void) =>
+    streamInstall("/api/setup/labels/install", onProgress),
+  setOCREngine: (engine: "ocria" | "tesseract") =>
+    request<{ engine: string; restarting: boolean }>("/api/setup/ocr", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine }),
+    }),
   setupProgress: (step: "model" | "complete") =>
     request<{ step: string; restarting: boolean }>("/api/setup/progress", {
       method: "POST",
@@ -160,10 +171,11 @@ export const api = {
     request<{ folders: string[] }>("/api/folders/refresh", { method: "POST" }),
 };
 
-async function installBonsai(
+async function streamInstall(
+  path: string,
   onProgress: (message: string) => void,
 ): Promise<void> {
-  const response = await fetch("/api/setup/bonsai/install", {
+  const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ install: true }),

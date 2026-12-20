@@ -102,7 +102,7 @@ describe("dashboard API", () => {
     await expect(api.dashboard()).resolves.toEqual(payload);
     expect(fetch).toHaveBeenCalledWith("/api/dashboard", {
       cache: "no-store",
-      signal: expect.any(AbortSignal),
+      signal: expect.any(AbortSignal) as AbortSignal,
     });
   });
 
@@ -140,7 +140,7 @@ describe("dashboard API", () => {
       RequestInit,
     ];
     expect(init?.method).toBe("POST");
-    expect(JSON.parse(String(init?.body))).toMatchObject({
+    expect(JSON.parse(init?.body as string)).toMatchObject({
       folder: "Tax/2026",
     });
   });

@@ -66,12 +66,24 @@ func createReprocessTestJob(t *testing.T, p *Processor, id string) string {
 	return input
 }
 
-func runReprocessWork(t *testing.T, p *Processor, work processingWork) {
+func takeQueuedWork(t *testing.T, p *Processor) db.QueuedWork {
 	t.Helper()
-	if err := p.processCreatedJob(t.Context(), work.jobID, work.inputPath, work.scanTime, true, work.reprocess, work.state.reporter()); err != nil {
+	work, err := p.store.ReceiveWork(t.Context())
+	if err != nil || work == nil {
+		t.Fatalf("no queued work: %v", err)
+	}
+	return *work
+}
+
+func runReprocessWork(t *testing.T, p *Processor) {
+	t.Helper()
+	work := takeQueuedWork(t, p)
+	if err := p.processCreatedJob(t.Context(), processingWork{QueuedWork: work}, nil); err != nil {
 		t.Fatal(err)
 	}
-	work.state.finish(nil)
+	if err := p.store.CompleteWork(t.Context(), work.ID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestReprocessRestartsExistingDocumentFromEveryStatus(t *testing.T) {
@@ -138,8 +150,7 @@ func TestReprocessRestartsExistingDocumentFromEveryStatus(t *testing.T) {
 			if _, err := os.Stat(input); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("superseded inbox input would be ingested again: %v", err)
 			}
-			work := <-p.processingQueue
-			runReprocessWork(t, p, work)
+			runReprocessWork(t, p)
 			job, err := p.store.Queries.GetJob(t.Context(), id)
 			if err != nil {
 				t.Fatal(err)
@@ -170,7 +181,9 @@ func TestReprocessCancelsActiveAttemptBeforeRestart(t *testing.T) {
 		return ocr.Result{}, ctx.Err()
 	}
 	done := make(chan error, 1)
-	go func() { done <- p.processCreatedJob(t.Context(), "active-1234", input, time.Now(), true, false, nil) }()
+	go func() {
+		done <- p.processCreatedJob(t.Context(), processingWork{QueuedWork: db.QueuedWork{JobID: "active-1234"}, inputPath: input, scanTime: time.Now()}, nil)
+	}()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -188,7 +201,7 @@ func TestReprocessCancelsActiveAttemptBeforeRestart(t *testing.T) {
 		t.Fatal("old attempt did not stop")
 	}
 	p.processOCR = normalOCR
-	runReprocessWork(t, p, <-p.processingQueue)
+	runReprocessWork(t, p)
 	job, _ := p.store.Queries.GetJob(t.Context(), "active-1234")
 	if job.Status != StatusNeedsReview || job.Error != "" {
 		t.Fatalf("old attempt overwrote replacement: %+v", job)
@@ -201,10 +214,10 @@ func TestReprocessSupersedesQueuedAttempt(t *testing.T) {
 	if _, err := p.retryJob(t.Context(), "queued-1234"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.processCreatedJob(t.Context(), "queued-1234", input, time.Now(), true, false, nil); err == nil {
+	if err := p.processCreatedJob(t.Context(), processingWork{QueuedWork: db.QueuedWork{JobID: "queued-1234"}, inputPath: input, scanTime: time.Now()}, nil); err == nil {
 		t.Fatal("superseded attempt ran")
 	}
-	runReprocessWork(t, p, <-p.processingQueue)
+	runReprocessWork(t, p)
 }
 
 func TestReprocessRejectsMissingSourceWithoutResettingDocument(t *testing.T) {
@@ -218,7 +231,11 @@ func TestReprocessRejectsMissingSourceWithoutResettingDocument(t *testing.T) {
 		t.Fatal("missing source accepted")
 	}
 	after, _ := p.store.Queries.GetJob(t.Context(), "missing-1234")
-	if before != after || len(p.processingQueue) != 0 {
+	queued, err := p.store.QueuedInputs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before != after || len(queued) != 0 {
 		t.Fatal("missing source mutated document")
 	}
 }

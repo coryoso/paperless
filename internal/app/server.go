@@ -21,14 +21,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"paperless/internal/buildinfo"
 	"paperless/internal/classify"
 	"paperless/internal/config"
+	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
+	"paperless/internal/decide"
+	"paperless/internal/ocria"
 	"paperless/internal/progress"
 )
 
@@ -91,6 +93,11 @@ type dashboardSettings struct {
 	ScannerShareReady   bool   `json:"scanner_share_ready"`
 	Model               string `json:"model"`
 	ModelProvider       string `json:"model_provider"`
+	OCREngine           string `json:"ocr_engine"`
+	OCRInstalled        bool   `json:"ocr_installed"`
+	LabelsEngine        string `json:"labels_engine"`
+	LabelsInstalled     bool   `json:"labels_installed"`
+	LabelsSupported     bool   `json:"labels_supported"`
 	ModelEnabled        bool   `json:"model_enabled"`
 }
 
@@ -116,15 +123,6 @@ type ocrBox struct {
 	Height     int     `json:"height"`
 	Confidence float64 `json:"confidence"`
 	Text       string  `json:"text"`
-}
-
-type processingWork struct {
-	inbox     bool
-	reprocess bool
-	jobID     string
-	inputPath string
-	scanTime  time.Time
-	state     *runState
 }
 
 func serveDashboard(ctx context.Context, cfg config.Config, configPath string) error {
@@ -180,7 +178,7 @@ func runService(ctx context.Context, cfg config.Config, configPath string) error
 		case <-backupTicker.C:
 			backup()
 		case <-ticker.C:
-			count, err := processor.queueInboxOnce(serviceCtx, processor.processingQueue)
+			count, err := processor.queueInboxOnce(serviceCtx)
 			if err != nil {
 				slog.Error("inbox processing failed", "error", err)
 			} else if count > 0 {
@@ -199,7 +197,7 @@ func (p *Processor) serve(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
-	// Holding the port means no other service is running. Nothing is queued yet.
+	// Holding the port means no other service is running, and no worker has started.
 	if err := p.cleanProcessingLeftovers(ctx); err != nil {
 		slog.Warn("could not remove all processing leftovers", "error", err)
 	}
@@ -213,7 +211,7 @@ func (p *Processor) serve(ctx context.Context) error {
 	defer p.dashboardEvents.close()
 	defer p.runs.changes.close()
 	workersDone := make(chan struct{})
-	go func() { defer close(workersDone); p.processQueue(workerCtx, p.processingQueue) }()
+	go func() { defer close(workersDone); _ = p.processQueue(workerCtx, false) }()
 	defer func() { stopWorkers(); <-workersDone }()
 	similarityDone := make(chan struct{})
 	go func() { defer close(similarityDone); p.processSimilarity(workerCtx) }()
@@ -275,6 +273,9 @@ func (p *Processor) handler() http.Handler {
 	mux.HandleFunc("POST /api/setup/model", p.handleModelSetupAPI)
 	mux.HandleFunc("POST /api/setup/progress", p.handleSetupProgressAPI)
 	mux.HandleFunc("POST /api/setup/bonsai/install", p.handleBonsaiInstallAPI)
+	mux.HandleFunc("POST /api/setup/ocr", p.handleOCREngineAPI)
+	mux.HandleFunc("POST /api/setup/labels/install", p.handleLabelsInstallAPI)
+	mux.HandleFunc("POST /api/setup/ocr/install", p.handleOCRInstallAPI)
 	mux.HandleFunc("POST /api/setup/open-sharing-settings", p.handleOpenSharingSettingsAPI)
 	mux.HandleFunc("GET /files/{jobID}/{kind}", p.handleJobFile)
 	mux.HandleFunc("GET /files/{jobID}/pages/{page}/cleaned", p.handleJobPageImage)
@@ -354,6 +355,11 @@ func (p *Processor) handleDashboardAPI(w http.ResponseWriter, r *http.Request) {
 			ScannerShareReady:   share.Shared,
 			Model:               p.cfg.ModelName(),
 			ModelProvider:       p.cfg.LLM.Provider,
+			OCREngine:           p.cfg.OCR.Engine,
+			OCRInstalled:        ocria.Available(p.cfg) == nil,
+			LabelsEngine:        p.cfg.Labels.Engine,
+			LabelsInstalled:     decide.Available(p.cfg) == nil,
+			LabelsSupported:     decide.Supported(),
 			ModelEnabled:        p.cfg.LLM.Enabled,
 		},
 		Stats:      calculateDashboardStats(reviews, all),
@@ -445,60 +451,15 @@ func (p *Processor) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
-	if err := p.createJob(r.Context(), jobID, uploadPath, info, state.reporter()); err != nil {
+	// Publish first: a worker may start as soon as the job is committed.
+	state.publish(progressEvent("upload", "saved", "Upload stored; queueing document processing.", 6))
+	if _, err := p.queueJob(r.Context(), db.QueuedWork{JobID: jobID, RunID: runID, ClientID: clientID}, uploadPath, info, state.reporter()); err != nil {
+		state.finish(err)
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
 	created = true
-	state.publish(progressEvent("upload", "saved", "Upload stored; document processing queued.", 6))
-	select {
-	case p.processingQueue <- processingWork{jobID: jobID, inputPath: uploadPath, scanTime: info.ModTime(), state: state}:
-	case <-r.Context().Done():
-		writeAPIError(w, r.Context().Err(), http.StatusRequestTimeout)
-		return
-	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "job_id": jobID})
-}
-
-func (p *Processor) processQueue(ctx context.Context, queue <-chan processingWork) {
-	var workers sync.WaitGroup
-	// One worker can classify while the others perform bounded OCR work.
-	for i := 0; i < ocrWorkerCount(p.cfg)+1; i++ {
-		workers.Add(1)
-		go func() { defer workers.Done(); p.processWorker(ctx, queue) }()
-	}
-	workers.Wait()
-}
-
-func (p *Processor) processWorker(ctx context.Context, queue <-chan processingWork) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case work, ok := <-queue:
-			if !ok || ctx.Err() != nil {
-				return
-			}
-			processCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-			var reporter progress.Reporter
-			if work.state != nil {
-				reporter = work.state.reporter()
-			}
-			processErr := p.processCreatedJob(processCtx, work.jobID, work.inputPath, work.scanTime, !work.inbox, work.reprocess, reporter)
-			cancel()
-			if work.state != nil {
-				work.state.finish(processErr)
-			}
-			if work.inbox {
-				p.processingMu.Lock()
-				delete(p.inboxPending, work.inputPath)
-				p.processingMu.Unlock()
-				if processErr != nil {
-					slog.Error("inbox processing failed", "path", work.inputPath, "error", processErr)
-				}
-			}
-		}
-	}
 }
 
 func (p *Processor) handleRunEvents(w http.ResponseWriter, r *http.Request) {

@@ -23,6 +23,7 @@ import (
 	"paperless/internal/config"
 	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
+	"paperless/internal/decide"
 	"paperless/internal/document"
 	"paperless/internal/ocr"
 	"paperless/internal/policy"
@@ -59,7 +60,6 @@ type Processor struct {
 	blocksMu              sync.Mutex
 	processingMu          sync.Mutex
 	activeJobs            map[string]*processingAttempt
-	inboxPending          map[string]bool
 	similarityMu          sync.RWMutex
 	similarity            similarityState
 	similarityWake        chan struct{}
@@ -70,7 +70,7 @@ type Processor struct {
 	servingDashboard      atomic.Bool
 	dashboardRelayToken   string
 	runs                  *runRegistry
-	processingQueue       chan processingWork
+	queueWake             chan struct{}
 	restart               chan struct{}
 	directoryChooser      func(context.Context) (string, error)
 	sharingSettingsOpener func(context.Context) error
@@ -78,6 +78,10 @@ type Processor struct {
 	classificationSlots   chan struct{}
 	processOCR            func(context.Context, config.Config, string, string, progress.Reporter) (ocr.Result, error)
 	modelInstallBusy      atomic.Bool
+	ocrInstallBusy        atomic.Bool
+	labelsInstallBusy     atomic.Bool
+	labelsInstaller       func(context.Context, config.Config, func(string)) error
+	ocrInstaller          func(context.Context, config.Config, func(string)) error
 	modelInstaller        bonsaiInstaller
 }
 
@@ -134,12 +138,11 @@ func newProcessorAtPath(ctx context.Context, cfg config.Config, configPath strin
 	processor := &Processor{
 		cfg:                   cfg,
 		activeJobs:            make(map[string]*processingAttempt),
-		inboxPending:          make(map[string]bool),
 		similarityWake:        make(chan struct{}, 1),
 		configPath:            configPath,
 		store:                 store,
 		runs:                  newRunRegistry(),
-		processingQueue:       make(chan processingWork, 128),
+		queueWake:             make(chan struct{}, 16),
 		restart:               make(chan struct{}, 1),
 		directoryChooser:      chooseDocumentsDirectory,
 		sharingSettingsOpener: openSharingSettings,
@@ -151,7 +154,7 @@ func newProcessorAtPath(ctx context.Context, cfg config.Config, configPath strin
 		store.Close()
 		return nil, nil, err
 	}
-	return processor, func() { store.Close() }, nil
+	return processor, func() { decide.Stop(); store.Close() }, nil
 }
 
 func (p *Processor) ProcessFile(ctx context.Context, inboxPath string) (string, error) {
@@ -173,99 +176,105 @@ func (p *Processor) processFile(ctx context.Context, jobID, inboxPath string, fo
 	if err := p.createJob(ctx, jobID, inboxPath, info, reporter); err != nil {
 		return "", err
 	}
-	if err := p.processCreatedJob(ctx, jobID, inboxPath, info.ModTime(), forceReview, false, reporter); err != nil {
+	work := processingWork{QueuedWork: db.QueuedWork{JobID: jobID, Inbox: !forceReview}, inputPath: inboxPath, scanTime: info.ModTime()}
+	if err := p.processCreatedJob(ctx, work, reporter); err != nil {
 		return jobID, err
 	}
 	return jobID, nil
 }
 
 func (p *Processor) createJob(ctx context.Context, jobID, inputPath string, info os.FileInfo, reporter progress.Reporter) error {
+	_, err := p.recordJob(ctx, jobID, inputPath, info, nil, reporter)
+	return err
+}
+
+// queueJob records a document together with its queued work. It reports false if
+// the input file is already queued.
+func (p *Processor) queueJob(ctx context.Context, work db.QueuedWork, inputPath string, info os.FileInfo, reporter progress.Reporter) (bool, error) {
+	created, err := p.recordJob(ctx, work.JobID, inputPath, info, &work, reporter)
+	if created {
+		p.wakeQueue()
+	}
+	return created, err
+}
+
+func (p *Processor) recordJob(ctx context.Context, jobID, inputPath string, info os.FileInfo, work *db.QueuedWork, reporter progress.Reporter) (bool, error) {
 	reporter.Info("prepare", "database", "Creating document record.", 0, 0, 8)
-	now := db.Now()
-	if err := p.store.Queries.CreateJob(ctx, sqlc.CreateJobParams{
+	created, err := p.store.CreateJob(ctx, sqlc.CreateJobParams{
 		ID:             jobID,
 		SourceFilename: filepath.Base(inputPath),
 		CurrentPath:    inputPath,
 		ScanTimestamp:  info.ModTime().UTC().Format(time.RFC3339),
-		UpdatedAt:      now,
+		UpdatedAt:      db.Now(),
 		Status:         StatusReceived,
-	}); err != nil {
-		return err
+	}, work)
+	if err != nil || !created {
+		return false, err
 	}
-	_ = p.store.Queries.AddEvent(ctx, sqlc.AddEventParams{
-		JobID: jobID, CreatedAt: now, Level: "info", Message: "received " + filepath.Base(inputPath),
-	})
 	p.notifyDashboard()
-	return nil
+	return true, nil
 }
 
-func (p *Processor) processCreatedJob(ctx context.Context, jobID, inputPath string, scanTime time.Time, forceReview, reprocess bool, reporter progress.Reporter) error {
+func (p *Processor) processCreatedJob(ctx context.Context, work processingWork, reporter progress.Reporter) error {
 	p.processingMu.Lock()
-	if attempt := p.activeJobs[jobID]; attempt != nil {
+	if attempt := p.activeJobs[work.JobID]; attempt != nil {
 		select {
 		case <-attempt.done:
 		default:
 			p.processingMu.Unlock()
-			return errors.New("document is already processing")
+			return fmt.Errorf("%w: document is already processing", errWorkDeferred)
 		}
 	}
-	job, err := p.store.Queries.GetJob(ctx, jobID)
-	if err != nil || job.Status != StatusReceived || job.CurrentPath != inputPath {
+	job, err := p.store.Queries.GetJob(ctx, work.JobID)
+	if err != nil {
 		p.processingMu.Unlock()
-		if err != nil {
-			return err
-		}
-		return errors.New("processing attempt was superseded")
+		return p.stopWork(ctx, work, err)
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	if work.ID != "" {
+		ready, err := p.claimQueuedWork(ctx, job, &work)
+		if err != nil || !ready {
+			defer p.processingMu.Unlock()
+			if err != nil {
+				return p.stopWork(ctx, work, err)
+			}
+			return nil
+		}
+	} else if job.Status != StatusReceived || job.CurrentPath != work.inputPath {
+		p.processingMu.Unlock()
+		return errWorkSuperseded
+	}
+	jobCtx, cancel := context.WithCancel(ctx)
 	attempt := &processingAttempt{cancel: cancel, done: make(chan struct{})}
-	p.activeJobs[jobID] = attempt
+	p.activeJobs[work.JobID] = attempt
 	p.processingMu.Unlock()
 	defer func() {
 		cancel()
 		// Signal before acquiring the mutex: reprocessing waits while holding it.
 		close(attempt.done)
 		p.processingMu.Lock()
-		if p.activeJobs[jobID] == attempt {
-			delete(p.activeJobs, jobID)
+		if p.activeJobs[work.JobID] == attempt {
+			delete(p.activeJobs, work.JobID)
 		}
 		p.processingMu.Unlock()
 	}()
-	if err := p.processJob(ctx, jobID, inputPath, scanTime, forceReview, reprocess, reporter); err != nil {
-		// Persist cancellation too, before allowing a replacement attempt to start.
-		failureCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		_ = p.failJob(failureCtx, jobID, err)
-		return err
+	if err := p.processJob(jobCtx, work, reporter); err != nil {
+		return p.stopWork(ctx, work, err)
 	}
 	return nil
 }
 
-func (p *Processor) processJob(ctx context.Context, jobID, inboxPath string, scanTime time.Time, forceReview, reprocess bool, reporter progress.Reporter) error {
+func (p *Processor) processJob(ctx context.Context, work processingWork, reporter progress.Reporter) error {
+	jobID, inboxPath := work.JobID, work.inputPath
 	timestamp := time.Now().Format("20060102-150405")
 	// Preserve the input format until OCR converts it to a searchable PDF.
 	// Renaming an image to .pdf makes the renderer send it to Poppler.
 	sourceName := safeInputName(filepath.Base(inboxPath))
-	if reprocess {
-		job, err := p.store.Queries.GetJob(ctx, jobID)
-		if err != nil {
-			return err
-		}
-		if job.RawPath == "" {
-			rawPath := uniquePath(filepath.Join(p.cfg.Paths.Raw, timestamp+"__"+jobID[:8]+"__"+sourceName))
-			if err := copyFile(inboxPath, rawPath); err != nil {
-				return err
-			}
-			hash, err := sha256File(rawPath)
-			if err != nil {
-				return err
-			}
-			if err := p.store.Queries.SetRawCopy(ctx, sqlc.SetRawCopyParams{RawPath: rawPath, FileHash: hash, Status: StatusCopyingRaw, UpdatedAt: db.Now(), ID: jobID}); err != nil {
-				return err
-			}
-			p.notifyDashboard()
-		}
-	} else {
+	job, err := p.store.Queries.GetJob(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	// An existing raw copy means an earlier attempt already checked for duplicates.
+	if job.RawPath == "" {
 		reporter.Info("prepare", "raw", "Keeping an untouched raw copy.", 0, 0, 10)
 		rawPath := uniquePath(filepath.Join(p.cfg.Paths.Raw, timestamp+"__"+jobID[:8]+"__"+sourceName))
 		if err := copyFile(inboxPath, rawPath); err != nil {
@@ -275,35 +284,41 @@ func (p *Processor) processJob(ctx context.Context, jobID, inboxPath string, sca
 		if err != nil {
 			return err
 		}
-		duplicate, err := p.store.RegisterRawCopy(ctx, sqlc.SetRawCopyParams{
-			RawPath: rawPath, FileHash: hash, Status: StatusCopyingRaw, UpdatedAt: db.Now(), ID: jobID,
-		})
-		if err == nil || errors.Is(err, sql.ErrNoRows) {
-			p.notifyDashboard()
-		}
-		if err == nil && duplicate.ID != "" {
-			duplicatePath := uniquePath(filepath.Join(p.cfg.Paths.Duplicates, timestamp+"__"+jobID[:8]+"__"+sourceName))
-			if err := moveFile(inboxPath, duplicatePath); err != nil {
-				return err
+		params := sqlc.SetRawCopyParams{RawPath: rawPath, FileHash: hash, Status: StatusCopyingRaw, UpdatedAt: db.Now(), ID: jobID}
+		if work.Reprocess {
+			err = p.store.Queries.SetRawCopy(ctx, params)
+		} else {
+			var duplicate sqlc.Job
+			duplicate, err = p.store.RegisterRawCopy(ctx, params)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
 			}
-			p.removeEmptyUploadDir(inboxPath)
-			if err := p.store.Queries.SetDuplicate(ctx, sqlc.SetDuplicateParams{
-				CurrentPath:            duplicatePath,
-				Status:                 StatusDuplicate,
-				DuplicateOf:            duplicate.ID,
-				PhysicalOriginalAction: "discard_candidate",
-				UpdatedAt:              db.Now(),
-				ID:                     jobID,
-			}); err != nil {
-				return err
-			}
-			p.notifyDashboard()
-			return nil
+			job.DuplicateOf = duplicate.ID
 		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err != nil {
 			return err
 		}
-
+		p.notifyDashboard()
+	}
+	if job.DuplicateOf != "" {
+		duplicatePath := uniquePath(filepath.Join(p.cfg.Paths.Duplicates, timestamp+"__"+jobID[:8]+"__"+sourceName))
+		if err := moveFile(inboxPath, duplicatePath); err != nil {
+			return err
+		}
+		p.removeEmptyUploadDir(inboxPath)
+		// The file has moved: record that even if processing is being canceled.
+		if err := p.store.Queries.SetDuplicate(context.WithoutCancel(ctx), sqlc.SetDuplicateParams{
+			CurrentPath:            duplicatePath,
+			Status:                 StatusDuplicate,
+			DuplicateOf:            job.DuplicateOf,
+			PhysicalOriginalAction: "discard_candidate",
+			UpdatedAt:              db.Now(),
+			ID:                     jobID,
+		}); err != nil {
+			return err
+		}
+		p.notifyDashboard()
+		return nil
 	}
 
 	processingInput := uniquePath(filepath.Join(p.cfg.Paths.Processing, timestamp+"__"+jobID[:8]+"__"+sourceName))
@@ -355,11 +370,11 @@ func (p *Processor) processJob(ctx context.Context, jobID, inboxPath string, sca
 	}
 	routingFolders := candidateFolders(ocrResult.Text, folders, 24)
 	reporter.Info("classify", "folders", fmt.Sprintf("Selected %d of %d existing archive folders for routing.", len(routingFolders), len(folders)), len(routingFolders), len(folders), 87)
-	p.labelDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
+	p.readDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
 	if err := p.saveDocumentBlocks(ctx, jobID, ocrResult.BlockDocument); err != nil {
 		return err
 	}
-	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(inboxPath), scanTime, folders, reporter, ocrResult.BlockDocument.ModelJSON())
+	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(inboxPath), work.scanTime, folders, reporter, ocrResult.BlockDocument)
 	classify.ApplyUnified(&classification, ocrResult.BlockDocument.Unified)
 	classificationJSON, _ := json.Marshal(classification)
 	if err := p.store.Queries.SetClassified(ctx, sqlc.SetClassifiedParams{
@@ -375,6 +390,7 @@ func (p *Processor) processJob(ctx context.Context, jobID, inboxPath string, sca
 	}
 	p.notifyDashboard()
 
+	forceReview := !work.Inbox
 	// Suggested cuts always pass through review so users can restore a page.
 	p.pagesMu.Lock()
 	pageJob, pageErr := p.store.Queries.GetJob(ctx, jobID)
@@ -401,7 +417,8 @@ func (p *Processor) processJob(ctx context.Context, jobID, inboxPath string, sca
 		if err := moveFile(ocrResult.SearchablePDF, finalPath); err != nil {
 			return err
 		}
-		if err := p.store.Queries.SetArchived(ctx, sqlc.SetArchivedParams{
+		// The file has moved: canceling now must not lead to filing it again.
+		if err := p.store.Queries.SetArchived(context.WithoutCancel(ctx), sqlc.SetArchivedParams{
 			CurrentPath: finalPath, FinalPath: finalPath, Status: StatusArchived, UpdatedAt: db.Now(), ID: jobID,
 		}); err != nil {
 			return err
@@ -419,7 +436,7 @@ func (p *Processor) processJob(ctx context.Context, jobID, inboxPath string, sca
 	if err := moveFile(ocrResult.SearchablePDF, reviewPath); err != nil {
 		return err
 	}
-	if err := p.store.Queries.SetNeedsReview(ctx, sqlc.SetNeedsReviewParams{
+	if err := p.store.Queries.SetNeedsReview(context.WithoutCancel(ctx), sqlc.SetNeedsReviewParams{
 		CurrentPath: reviewPath, Status: StatusNeedsReview, UpdatedAt: db.Now(), ID: jobID,
 	}); err != nil {
 		return err
@@ -468,8 +485,8 @@ func (p *Processor) dryRunFile(ctx context.Context, path string, runID string, r
 	if err != nil {
 		return DryRunResult{}, err
 	}
-	p.labelDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
-	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(path), info.ModTime(), folders, reporter, ocrResult.BlockDocument.ModelJSON())
+	p.readDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
+	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(path), info.ModTime(), folders, reporter, ocrResult.BlockDocument)
 	classify.ApplyUnified(&classification, ocrResult.BlockDocument.Unified)
 	reporter.Info("policy", "evaluate", "Checking auto-file policy.", 0, 0, 97)
 	decision := policy.Evaluate(ctx, p.cfg, p.store.Queries, classification)

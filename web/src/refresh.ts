@@ -18,7 +18,7 @@ export function startDashboardRefresh(
   };
   const uploads = (message: Event) => {
     const snapshots = JSON.parse(
-      (message as MessageEvent).data,
+      (message as MessageEvent<string>).data,
     ) as UploadProgress[];
     onUploads(snapshots);
     if (snapshots.some((snapshot) => snapshot.events.at(-1)?.done)) update();

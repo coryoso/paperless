@@ -87,6 +87,17 @@ func (p *Processor) removeJobInputs(ctx context.Context, jobID string) error {
 	return err
 }
 
+// removeSupersededInputs deletes the inputs of earlier attempts once the job
+// points to a restored one. It takes the job as it was before that change.
+func (p *Processor) removeSupersededInputs(ctx context.Context, previous sqlc.Job) {
+	uploads := filepath.Join(p.cfg.Paths.Processing, "uploads")
+	if path, err := validateJobArtifact(jobArtifact{path: previous.CurrentPath, roots: []string{uploads}}); err == nil && path != "" {
+		logCleanup(removeJobArtifact(path, false), previous.ID)
+		p.removeEmptyUploadDir(path)
+	}
+	logCleanup(p.removeJobInputs(ctx, previous.ID), previous.ID)
+}
+
 // cleanProcessingLeftovers removes files that finished work no longer needs. It
 // must run before the workers start: a job reprocessed meanwhile would otherwise
 // still look finished here. Unfinished and failed jobs keep all their files.

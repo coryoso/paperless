@@ -16,6 +16,9 @@ func (s *Store) DeleteJob(ctx context.Context, jobID string) error {
 	defer tx.Rollback()
 
 	q := s.Queries.WithTx(tx)
+	if err := deleteJobWork(ctx, tx, jobID); err != nil {
+		return err
+	}
 	if err := q.DeleteJobEvents(ctx, jobID); err != nil {
 		return err
 	}
@@ -30,6 +33,7 @@ func (s *Store) DeleteJob(ctx context.Context, jobID string) error {
 
 // RegisterRawCopy publishes a hash and elects the original in one transaction.
 // Concurrent identical uploads must not both decide they duplicate each other.
+// The decision is stored too, so resuming after a crash never repeats it.
 func (s *Store) RegisterRawCopy(ctx context.Context, params sqlc.SetRawCopyParams) (sqlc.Job, error) {
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -44,6 +48,9 @@ func (s *Store) RegisterRawCopy(ctx context.Context, params sqlc.SetRawCopyParam
 	if findErr != nil && !errors.Is(findErr, sql.ErrNoRows) {
 		return sqlc.Job{}, findErr
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET duplicate_of=? WHERE id=?`, duplicate.ID, params.ID); err != nil {
+		return sqlc.Job{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return sqlc.Job{}, err
 	}
@@ -52,7 +59,8 @@ func (s *Store) RegisterRawCopy(ctx context.Context, params sqlc.SetRawCopyParam
 
 // ResetJobForReprocessing clears derived results but keeps document identity,
 // its original source, scan timestamp, and any existing archived file reference.
-func (s *Store) ResetJobForReprocessing(ctx context.Context, jobID, inputPath string) error {
+// When work is set, it replaces all earlier queued work for the document.
+func (s *Store) ResetJobForReprocessing(ctx context.Context, jobID, inputPath string, work *QueuedWork) error {
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -73,8 +81,13 @@ func (s *Store) ResetJobForReprocessing(ctx context.Context, jobID, inputPath st
 	if _, err := tx.ExecContext(ctx, `DELETE FROM document_blocks WHERE job_id=?`, jobID); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
+	if work != nil {
+		if err := deleteJobWork(ctx, tx, jobID); err != nil {
+			return err
+		}
+		if err := s.sendWork(ctx, tx, *work); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }

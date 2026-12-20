@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -82,20 +83,33 @@ func (p *Processor) handleClassifyBlocksAPI(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(p.cfg.LLM.TimeoutSeconds)*time.Second)
 	defer cancel()
-	labels, err := classify.LabelOCRBlocks(ctx, p.cfg, candidate.Blocks)
+	for i := range candidate.Blocks {
+		candidate.Blocks[i].Type = ""
+	}
+	// Labels do not need the extraction model, so relabelling works without it
+	// and keeps the fields that were read before. Regrouped blocks have new IDs,
+	// so saved fields cannot carry over to them.
+	unified, err := classify.UnifyDocument(ctx, p.cfg, candidate)
+	switch {
+	case err == nil || original.Unified == nil:
+		candidate.Unified = unified
+	case candidate.Unified == nil:
+		writeAPIError(w, err, 502)
+		return
+	default:
+		saved := *original.Unified
+		candidate.Unified = &saved
+	}
+	labels, err := classify.LabelBlocks(ctx, p.cfg, candidate)
+	if errors.Is(err, classify.ErrNoLabels) {
+		// An explicit request may use Bonsai while another model files documents.
+		labels, err = classify.LabelOCRBlocks(ctx, p.cfg, candidate.Blocks)
+	}
 	if err != nil {
 		writeAPIError(w, err, 502)
 		return
 	}
-	for i, label := range labels {
-		candidate.Blocks[i].Type = label.Type
-		candidate.Blocks[i].Representation = label.Representation
-	}
-	candidate.Unified, err = classify.UnifyDocument(ctx, p.cfg, candidate)
-	if err != nil {
-		writeAPIError(w, err, 502)
-		return
-	}
+	classify.ApplyLabels(&candidate, labels)
 	// Reject stale inference after reprocessing or a saved document change.
 	p.blocksMu.Lock()
 	defer p.blocksMu.Unlock()

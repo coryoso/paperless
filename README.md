@@ -1,6 +1,6 @@
 # Paperless
 
-Paperless is a local-first document archive for macOS. It accepts scans and uploads, keeps the original document, cleans and straightens scanned pages, runs Tesseract OCR, creates a searchable PDF, and uses Ollama, Bonsai, or Apple Foundation Models to suggest a filename and archive destination. Documents remain on the Mac or in a folder that is locally available through Finder.
+Paperless is a local-first document archive for macOS. It accepts scans and uploads, keeps the original document, cleans and straightens scanned pages, reads scans with OCRia-nano or Tesseract, creates a searchable PDF, and uses Ollama, Bonsai, or Apple Foundation Models to suggest a filename and archive destination. Documents remain on the Mac or in a folder that is locally available through Finder.
 
 ## Install with Homebrew
 
@@ -82,10 +82,17 @@ Recipient detection considers both the addressee and the document's business con
 
 In **Setup → Recipients & learning**, add **Shared postal addresses** for locations receiving mail for several people, or edit a recipient to save addresses for that person/business. Enter the street and house number followed by the postcode and city, with a blank line between addresses. Detection prioritizes names immediately above matching postal address blocks and recognizes common spellings such as `Straße` and `Str.`. Address associations currently support numeric 4–5 digit postcodes. A shared address never chooses a person by itself; conflicting identities or personal/business evidence still require review. The detected address is shown with the document, and saved address changes apply to subsequent classifications without restarting.
 
+### Text recognition
+
+Scans are read with [OCRia-nano](https://www.llamaindex.ai/blog/introducing-ocria-nano-1-5) through LiteParse, entirely on this Mac. It also groups the page into headings, paragraphs, and tables. `paperless init` installs it; existing installations can use **Settings → Text recognition** or run `paperless ocr install`. The download is about 115 MB, pinned by checksum, and stored in the Paperless state directory. Paperless does not bundle the models, which have their own licence: free for personal use and smaller companies, with limits for larger ones.
+
+Until OCRia is installed, and for any page it cannot read, Paperless uses Tesseract. Set `ocr.engine = "tesseract"` to always use Tesseract. Tesseract also detects page orientation, so it remains a dependency.
+
 ### Structured document JSON
 
 In the document preview, **Overlay → Bounding boxes** shows the saved
-proximity grouping of OCR words. The automatic distance is each page's median
+grouping of OCR words. With OCRia, groups are the headings, paragraphs, and
+tables it found. With Tesseract, words are grouped by proximity: the automatic distance is each page's median
 word height. The default distance is applied automatically, without viewer controls. Words join when the
 Euclidean gap between their rectangles is within that distance, including
 connections through neighboring words. Groups never cross pages.
@@ -96,27 +103,37 @@ contains `id`, `page`, `type`, `representation`, `position: {x, y}`,
 the top-left corner. Groups follow page order, then top-to-bottom and left-to-right,
 retaining line breaks within each group.
 
-Bonsai automatically fills the roles during processing: `text`, `sender`, `recipient`,
-`date`, `subject`, `reference`, or `payment`. Each block gets one dominant role;
-uncertain or mixed content uses `text`. These roles apply to all kinds of documents,
-not just invoices. `representation` separately describes a `paragraph` or `table`.
-Repeated aligned cells provide a table hint; multiple text lines alone do not.
-Labels appear on the bounding boxes and in the JSON. The model only supplies labels;
-the original text and geometry are preserved.
-Role and table predictions are experimental. Inspect them against the scan:
-long, noisy documents and detached address fragments can be mislabeled, and
-proximity can combine fields with different roles.
+Each block gets one role: `sender`, `address`, `recipient`, `subject`, `reference`,
+`items`, `totals`, `text`, or `footer`. `representation` separately describes a
+`paragraph` or `table`. Labels appear on the bounding boxes and in the JSON. They
+only describe the document; the original text and geometry are preserved.
 
-This uses Bonsai's constrained JSON schema, classifying one block at a time.
-The model receives compact JSON with only `id` and `content`; page numbers,
-positions, dimensions, old labels and geometry hints stay out of the prompt.
-Explicit model labels such as `document_title` map back to the seven public types.
-Short fragments (up to 160 characters, without sentence-ending punctuation)
-initially labeled `text` get a second pass
+#### Block labels with d1-2B
+
+Labels come from [d1-2B](https://huggingface.co/LiquidAI/d1-2B), a small decision
+model by Liquid AI. It chooses between the listed roles and generates no text. Install
+it in **Settings → Block labels** or with `paperless labels install`. The download is
+1.9 GB and pinned by checksum. Paperless starts the model when a document needs it,
+on a private loopback port, and stops it after five idle minutes. It works with any
+classification provider on Apple silicon and Linux. Its licence is free for personal
+use and for companies below $10 million in yearly revenue.
+
+The extracted fields decide which block is the subject and the recipient, so the
+overlay and the fields agree. The model also does two more things:
+
+- It recognizes receipts. One without a printed title is named `Kassenbon`.
+- It looks for the subject a second time. If it finds a different title, the document
+  asks for review and shows the alternative. The subject itself is not changed.
+
+Labels remain predictions, so inspect them against the scan. A block that the OCR
+engine read across two columns can only get one label.
+
+#### Block labels with Bonsai
+
+Without d1-2B, or with `labels.engine = "bonsai"`, Bonsai labels one block at a time
+as `text`, `sender`, `recipient`, `date`, `subject`, `reference`, or `payment`. This is
+slower and less accurate. Short fragments initially labeled `text` get a second pass
 with up to three preceding and three following blocks from the same page.
-This gives ambiguous fragments nearby context without diluting clear fields with
-the entire document. Table candidates additionally request a representation label;
-blocks without aligned cells use `paragraph`.
 
 The running server's tokenizer and context size are checked with space reserved
 for output. Oversized input is rejected explicitly, never silently truncated.
@@ -130,13 +147,17 @@ Bonsai 8B supports a 65,536-token context window. To use it, configure
 The JSON array is persisted in SQLite with its OCR source revision. Labels and
 geometry survive reloads and are included in database backups. The overlay renders
 these same saved coordinates. OCR words are clustered at the default distance,
-classified, then consolidated into a separately persisted `unified_json` document.
+labelled, then consolidated into a separately persisted `unified_json` document.
 Same-role metadata fragments contained in a more complete occurrence are merged;
 conflicting values and distinct body paragraphs remain separate. Every consolidated
 entry retains all contributing block IDs. Original blocks remain unchanged.
 
-A constrained Bonsai pass extracts sender/recipient names, postal addresses, phones,
-faxes, emails, websites, and the original-language subject from candidate groups.
+On letter-sized first pages, the recipient comes from the address window of a
+German business letter. One constrained model request then reads the sender,
+recipient, subject, and date from the document, choosing the date from those
+printed on it. An addressee that matches a saved recipient decides where the
+document is filed. Approving a review only teaches Paperless spelling variants of
+a recipient's own name.
 Values unsupported by source content are dropped; incomplete extraction stays
 visible for review. Text offers **Formatted**, **JSON**, and **Fields** views.
 Fields shows normalized date, subject, sender and recipient details, plus consolidated references, payment information and source blocks;
@@ -148,8 +169,8 @@ filename characters. Missing subjects use `document`, not a translated summary.
 New documents no longer generate or store Markdown. Raw OCR and searchable PDFs
 remain source artifacts. Native-text PDFs use paragraph blocks with null position
 and size. Existing records without unified metadata can be reprocessed; legacy
-Markdown-only records can still be imported once for compatibility. Bonsai is
-currently required for automatic block labels and structured metadata extraction.
+Markdown-only records can still be imported once for compatibility. Block
+labels need d1-2B or Bonsai; structured metadata extraction needs Bonsai or Ollama.
 
 ### Similar previously approved documents
 
@@ -299,7 +320,7 @@ Run `paperless help` for the complete command list.
 
 ## Development
 
-Building from source requires Go, Bun, the OCR/PDF tools, and Ollama, Bonsai, or an available Apple Foundation Models `fm` command. The Makefile is the main development entry point:
+Building from source requires Go, Bun, the OCR/PDF tools, and Ollama, Bonsai, or an available Apple Foundation Models `fm` command. Node.js is not needed. `go.mod` pins the Go release used for builds, and any Go from 1.21 downloads it automatically; `.bun-version` records the Bun version used in CI, which is also the minimum: type checking, linting, and formatting use the tools built into Bun 1.5. The Makefile is the main development entry point:
 
 ```bash
 make help
@@ -331,11 +352,17 @@ make lint
 make test-unit
 make test
 make web-test
+make test-ocr
 make acceptance FILE=/path/to/a/real-scan.pdf
+make vulncheck
 make check
 ```
 
-`make fmt` formats Go with gofmt and the frontend with Biome. `make fmt-check` and `make lint` are read-only checks; both run in CI and before release builds. Frontend-only commands are `make web-fmt`, `make web-fmt-check`, and `make web-lint`. `make check` runs formatting checks, linting, frontend tests, and the full Go test suite.
+`make fmt` formats Go with gofmt and the frontend with `bun fmt`. `make fmt-check` and `make lint` are read-only checks; both run in CI and before release builds. Frontend-only commands are `make web-fmt`, `make web-fmt-check`, and `make web-lint`. `make check` runs formatting checks, linting, frontend tests, and the full Go test suite.
+
+`make test-ocr` runs the OCR tests that use generated pages, and CI runs them too. They are skipped when Tesseract, Poppler, or qpdf is missing. `make acceptance` also runs the tests that need a real scan, which stay local.
+
+`make vulncheck` scans the Go code, the pinned Go release, and the frontend dependencies for known vulnerabilities. CI runs it every Monday, and on changes to dependencies or toolchain versions, so a new advisory does not fail unrelated pull requests. When it reports a Go standard library problem, run `make go-update` to move `go.mod` to the latest patch release.
 
 To check real inference against a running Bonsai 8B server using a synthetic invoice:
 
@@ -358,12 +385,16 @@ The OCR pipeline retains the raw text and searchable PDF separately from the sav
 
 The processing folder is a workspace. After OCR, Paperless removes the input copy, rendered pages and single-page PDFs; the untouched original stays in `raw`. Cleaned page images and OCR word positions remain for the overlay view. Dry runs remove their workspace when they finish. Each service start also clears leftovers from earlier versions and interrupted dry runs older than a day, keeping the files of failed and unfinished documents.
 
+The queue is stored in the same SQLite database as the documents, using the embedded [goqite](https://github.com/maragudk/goqite) library, so it needs no separate service. Queued documents survive restarts and upgrades. A document interrupted by a restart starts again from its raw copy; after a crash this can take up to a minute, until the stopped process's reservation expires. A document that stops the process three times is marked as failed and can be retried from the dashboard. `paperless process-once` also finishes work left in the queue.
+
 ## Releases and the Homebrew tap
 
-The Paperless repository is the source of truth for releases. Publishing a stable semantic-versioned GitHub release, such as `v1.2.3`, triggers one workflow that:
+The Paperless repository is the source of truth for releases. Every merge to `main` updates a draft on the [Releases page](https://github.com/coryoso/paperless/releases) with the next version and its release notes. To release, open the draft, check it, and publish it.
+
+Publishing a stable semantic-versioned GitHub release, such as `v1.2.3`, triggers one workflow that:
 
 1. checks formatting and linting, tests the application, builds the web assets from source, and embeds them in native Apple silicon/Intel binaries;
-2. signs the binaries with Developer ID and waits for Apple notarization;
+2. signs the binaries with Developer ID and waits for Apple notarization, or ad-hoc signs them with a warning when no certificate is configured;
 3. verifies the signatures again after packaging and publishes checksums;
 4. updates `Formula/paperless.rb` directly in `coryoso/homebrew`.
 
@@ -371,9 +402,21 @@ Prereleases receive downloadable artifacts but do not update Homebrew. The tap c
 
 The dashboard header shows the running version; **Settings → About Paperless** also shows its commit and build time. Every release archive includes a `build.json` manifest with the same metadata embedded in the binary. Use `paperless version` for the version or `paperless version --json` for the manifest. Local `make build` builds use `dev`, the current Git commit, and the UTC build time; override these with `VERSION`, `COMMIT`, and `BUILT_AT` when building a release manually. Direct `go build` builds default to `dev` with unrecorded commit and build time.
 
-GitHub's **Generate release notes** uses [.github/release.yml](.github/release.yml) to group merged pull requests into **Features** (`enhancement` label), **Fixes** (`bug` label), and **Miscellaneous** (everything else, including unlabeled PRs).
+The [Release Drafter workflow](.github/workflows/release-drafter.yml) maintains the draft. It creates no tag and builds nothing; GitHub creates the tag from `main` when the draft is published. Features and breaking changes raise the minor version while Paperless is below 1.0, and everything else raises the patch version. Label a pull request `major` or `minor` to force a larger bump. Publish from the Releases page, because releases published by a workflow with the default `GITHUB_TOKEN` do not start the release workflow.
 
-The [PR labeling workflow](.github/workflows/pr-labels.yml) automatically syncs these labels from conventional PR titles when a PR is opened, edited, reopened, or closed: `feat: ...` and `feat(scope): ...` get `enhancement`; `fix: ...` and `fix(scope): ...` get `bug`. Breaking-change prefixes such as `feat!: ...` and `fix(scope)!: ...` work too. Other prefixes go under Miscellaneous. The workflow manages both category labels, removing stale ones after title changes while preserving unrelated labels. Wait for it to finish before generating release notes.
+Drafts and GitHub's **Generate release notes** button produce the same notes, grouped by pull request label in [.github/release.yml](.github/release.yml). The [pull request workflow](.github/workflows/pull-request.yml) sets those labels from the pull request title and rejects titles that fit no category:
+
+| Title | Label | Section |
+| --- | --- | --- |
+| `feat!: ...`, or any type with `!` | `breaking` | 💥 Breaking Changes |
+| `feat: ...` | `feature` | 🚀 Features |
+| `fix: ...` | `fix` | 🐛 Bug Fixes |
+| `perf: ...` | `performance` | ⚡ Performance |
+| `chore(deps): ...`, `build(deps): ...` | `dependencies` | ⬆️ Dependencies |
+| `docs: ...` | `documentation` | 📚 Documentation |
+| `chore`, `ci`, `build`, `refactor`, `test`, `style`, `revert` | `maintenance` | 🧰 Maintenance |
+
+Scopes such as `feat(web): ...` work with every type. Label a pull request `skip-changelog` to leave it out of the notes. The version rules and label patterns are in [.github/release-drafter.yml](.github/release-drafter.yml); keep its sections in sync with `.github/release.yml`.
 
 Document categories have been removed from extraction schemas, review controls,
 SQLite routing examples and learned routing keys. Routing uses sender, recipient,

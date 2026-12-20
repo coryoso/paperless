@@ -9,17 +9,30 @@ import {
   Inbox,
   RefreshCw,
   ScanLine,
+  ScanText,
+  Tags,
   Users,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "./api";
 import { EmbeddingSettings } from "./EmbeddingSettings";
+import { LabelSettings } from "./LabelSettings";
+import { OCRSettings } from "./OCRSettings";
 import { RecipientSettings } from "./RecipientSettings";
 import type { Dashboard } from "./types";
 
-type Section = "scanner" | "model" | "embeddings" | "documents" | "recipients";
+type Section =
+  | "scanner"
+  | "ocr"
+  | "labels"
+  | "model"
+  | "embeddings"
+  | "documents"
+  | "recipients";
 const titles: Record<Section, string> = {
   scanner: "Scanner inbox",
+  ocr: "Text recognition",
+  labels: "Block labels",
   model: "Local model",
   embeddings: "Document similarity",
   documents: "Documents",
@@ -114,6 +127,8 @@ export function Settings({
       ? "Apple Foundation Models"
       : `${settings.model_provider === "bonsai" ? "Bonsai" : "Ollama"} · ${settings.model}`
     : "Local rules only";
+  const ocrNeedsInstall =
+    settings.ocr_engine === "ocria" && !settings.ocr_installed;
   const scannerStatus = settings.scanner_share_ready
     ? "Inbox shared"
     : settings.scanner_share_checked
@@ -167,6 +182,38 @@ export function Settings({
             value={settings.inbox}
             onOpen={(button) => open("scanner", button)}
           />
+          <SettingsCard
+            title={titles.ocr}
+            icon={<ScanText />}
+            status={ocrNeedsInstall ? "Not installed" : "Ready"}
+            tone={ocrNeedsInstall ? "bad" : "ok"}
+            description="Turns scanned pages into searchable text."
+            value={
+              settings.ocr_engine === "tesseract"
+                ? "Tesseract"
+                : ocrNeedsInstall
+                  ? "Install OCRia-nano · using Tesseract for now"
+                  : "OCRia-nano"
+            }
+            onOpen={(button) => open("ocr", button)}
+          />
+          {settings.labels_engine === "d1" && (
+            <SettingsCard
+              title={titles.labels}
+              icon={<Tags />}
+              status={settings.labels_installed ? "Ready" : "Not installed"}
+              tone={settings.labels_installed ? "ok" : "neutral"}
+              description="Marks the parts of a page and names receipts."
+              value={
+                settings.labels_installed
+                  ? "d1-2B"
+                  : settings.labels_supported
+                    ? "Install d1-2B"
+                    : "Not available for this computer"
+              }
+              onOpen={(button) => open("labels", button)}
+            />
+          )}
           <SettingsCard
             title={titles.model}
             icon={<FileSearch />}
@@ -462,6 +509,12 @@ export function Settings({
       )}
       {section === "embeddings" && (
         <EmbeddingSettings dashboard={dashboard} onRefresh={onRefresh} />
+      )}
+      {section === "ocr" && (
+        <OCRSettings dashboard={dashboard} onRefresh={onRefresh} />
+      )}
+      {section === "labels" && (
+        <LabelSettings dashboard={dashboard} onRefresh={onRefresh} />
       )}
       {section === "recipients" && (
         <RecipientSettings dashboard={dashboard} onRefresh={onRefresh} />

@@ -18,7 +18,8 @@ export function SimilarDocuments({ jobID }: { jobID: string }) {
         const next = await api.similar(jobID, controller.signal);
         if (!active) return;
         setResult(next);
-        if (next.status === "indexing") timer = setTimeout(load, 3000);
+        if (next.status === "indexing")
+          timer = setTimeout(() => void load(), 3000);
       } catch (reason) {
         if (active)
           setError(reason instanceof Error ? reason.message : String(reason));

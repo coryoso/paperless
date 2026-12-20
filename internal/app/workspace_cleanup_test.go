@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"paperless/internal/config"
+	"paperless/internal/db"
 	"paperless/internal/ocr"
 	"paperless/internal/progress"
 )
@@ -67,7 +68,7 @@ func TestProcessingReprocessingAndDeletingLeaveNoInputs(t *testing.T) {
 	}
 	id := "cleanup1-job"
 	input := createReprocessTestJob(t, p, id)
-	if err := p.processCreatedJob(t.Context(), id, input, time.Now(), true, false, nil); err != nil {
+	if err := p.processCreatedJob(t.Context(), processingWork{QueuedWork: db.QueuedWork{JobID: id}, inputPath: input, scanTime: time.Now()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	check := func() {
@@ -100,8 +101,7 @@ func TestProcessingReprocessingAndDeletingLeaveNoInputs(t *testing.T) {
 	if _, err := p.retryJob(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	<-p.processingQueue
-	runReprocessWork(t, p, <-p.processingQueue)
+	runReprocessWork(t, p)
 	check()
 
 	writeCleanupFile(t, old)
@@ -113,13 +113,47 @@ func TestProcessingReprocessingAndDeletingLeaveNoInputs(t *testing.T) {
 	requireFiles(t, true, other)
 }
 
+func TestResumingInterruptedWorkRemovesOldInput(t *testing.T) {
+	p := reprocessTestProcessor(t)
+	queueTestJob(t, p, db.QueuedWork{JobID: "resumed1-job"})
+	normalOCR := p.processOCR
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	p.processOCR = func(ctx context.Context, _ config.Config, _, _ string, _ progress.Reporter) (ocr.Result, error) {
+		stop()
+		<-ctx.Done()
+		return ocr.Result{}, ctx.Err()
+	}
+	if err := p.processQueue(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if inputs, _ := p.processingInputs(); len(inputs) != 1 {
+		t.Fatalf("interrupted input was not kept: %v", inputs)
+	}
+	p = restartProcessor(t, p)
+	// The interrupted document is still queued, so startup must not touch it.
+	if err := p.cleanProcessingLeftovers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if inputs, _ := p.processingInputs(); len(inputs) != 1 {
+		t.Fatalf("startup removed an unfinished input: %v", inputs)
+	}
+	p.processOCR = normalOCR
+	drainQueue(t, p)
+	job := assertJobStatus(t, p, "resumed1-job", StatusNeedsReview)
+	requireFiles(t, true, job.RawPath, job.CurrentPath)
+	if inputs, _ := p.processingInputs(); len(inputs) != 0 {
+		t.Fatalf("inputs left after resuming: %v", inputs)
+	}
+}
+
 func TestFailedOCRKeepsInput(t *testing.T) {
 	p := reprocessTestProcessor(t)
 	p.processOCR = func(context.Context, config.Config, string, string, progress.Reporter) (ocr.Result, error) {
 		return ocr.Result{}, errors.New("OCR failed")
 	}
 	input := createReprocessTestJob(t, p, "failed-ocr")
-	if err := p.processCreatedJob(t.Context(), "failed-ocr", input, time.Now(), true, false, nil); err == nil {
+	if err := p.processCreatedJob(t.Context(), processingWork{QueuedWork: db.QueuedWork{JobID: "failed-ocr"}, inputPath: input, scanTime: time.Now()}, nil); err == nil {
 		t.Fatal("OCR failure was not reported")
 	}
 	job, err := p.store.Queries.GetJob(t.Context(), "failed-ocr")

@@ -491,6 +491,8 @@ func TestEmbeddedReactAppIsServed(t *testing.T) {
 
 func testServerConfig(base string) config.Config {
 	cfg := config.Default()
+	// Tests must not reach a model that happens to run on this computer.
+	cfg.LLM.Endpoint, cfg.Bonsai.Endpoint = "http://127.0.0.1:1", "http://127.0.0.1:1"
 	cfg.Paths.Inbox = filepath.Join(base, "inbox")
 	cfg.Paths.Raw = filepath.Join(base, "raw")
 	cfg.Paths.Processing = filepath.Join(base, "processing")

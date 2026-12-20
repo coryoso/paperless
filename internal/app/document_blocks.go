@@ -60,33 +60,36 @@ func (p *Processor) saveDocumentBlocks(ctx context.Context, jobID string, d docu
 	p.wakeSimilarity()
 	return nil
 }
-func (p *Processor) labelDocumentBlocks(ctx context.Context, d *document.Document, reporter progress.Reporter) {
-	defer func() {
-		mergeCtx, cancel := context.WithTimeout(ctx, time.Duration(p.cfg.LLM.TimeoutSeconds)*time.Second)
-		defer cancel()
-		reporter.Info("classify", "unify", "Consolidating document blocks and extracting original-language metadata.", 0, 0, 89)
-		unified, err := classify.UnifyDocument(mergeCtx, p.cfg, *d)
-		d.Unified = unified
-		if err != nil {
-			reporter.Warn("classify", "unify", "Metadata extraction unavailable; preserved consolidated text: "+err.Error(), 0, 0, 89)
-		}
-	}()
-	if !p.cfg.LLM.Enabled || p.cfg.LLM.Provider != "bonsai" || len(d.Blocks) == 0 {
-		return
-	}
-	reporter.Info("classify", "blocks", "Classifying document text blocks.", 0, len(d.Blocks), 87)
-	labelCtx, cancel := context.WithTimeout(ctx, time.Duration(p.cfg.LLM.TimeoutSeconds)*time.Second)
-	defer cancel()
-	labels, err := classify.LabelOCRBlocks(labelCtx, p.cfg, d.Blocks)
+
+// readDocumentBlocks extracts the filing fields and then labels the blocks. Both
+// steps keep the recognized text when a model is missing or fails.
+func (p *Processor) readDocumentBlocks(ctx context.Context, d *document.Document, reporter progress.Reporter) {
+	timeout := time.Duration(p.cfg.LLM.TimeoutSeconds) * time.Second
+	reporter.Info("classify", "unify", "Reading sender, recipient, subject and date.", 0, 0, 87)
+	fieldCtx, cancelFields := context.WithTimeout(ctx, timeout)
+	defer cancelFields()
+	unified, err := classify.UnifyDocument(fieldCtx, p.cfg, *d)
+	d.Unified = unified
 	if err != nil {
-		reporter.Warn("classify", "blocks", "Block labels unavailable; preserving all JSON text: "+err.Error(), 0, len(d.Blocks), 88)
+		reporter.Warn("classify", "unify", "Metadata extraction unavailable; preserved consolidated text: "+err.Error(), 0, 0, 88)
+	}
+	if len(d.Blocks) == 0 {
 		return
 	}
-	for i, label := range labels {
-		d.Blocks[i].Type = label.Type
-		d.Blocks[i].Representation = label.Representation
+	reporter.Info("classify", "blocks", "Labelling document text blocks.", 0, len(d.Blocks), 88)
+	labelCtx, cancelLabels := context.WithTimeout(ctx, timeout)
+	defer cancelLabels()
+	labels, err := classify.LabelBlocks(labelCtx, p.cfg, *d)
+	if errors.Is(err, classify.ErrNoLabels) {
+		return
 	}
+	if err != nil {
+		reporter.Warn("classify", "blocks", "Block labels unavailable; preserving all JSON text: "+err.Error(), 0, len(d.Blocks), 89)
+		return
+	}
+	classify.ApplyLabels(d, labels)
 }
+
 func documentSignature(d document.Document) string {
 	data, _ := json.Marshal(d)
 	return document.Hash(data)

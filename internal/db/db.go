@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"maragu.dev/goqite"
+
 	"paperless/internal/db/sqlc"
 
 	_ "modernc.org/sqlite"
@@ -23,6 +25,7 @@ var migrationFS embed.FS
 
 type Store struct {
 	conn    *sql.DB
+	queue   *goqite.Queue
 	Queries *sqlc.Queries
 }
 
@@ -36,8 +39,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	}
 	// Connection-local PRAGMAs must also apply when database/sql replaces a
 	// connection after cancellation, not only to the first opened connection.
+	// Waiting on locks lets the service and one-off commands share the queue.
 	dsn := url.URL{Scheme: "file", Path: absolutePath}
-	query := url.Values{"_pragma": {"foreign_keys(1)"}}
+	query := url.Values{"_pragma": {"busy_timeout(10000)", "foreign_keys(1)"}}
 	dsn.RawQuery = query.Encode()
 	conn, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
@@ -52,7 +56,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		conn.Close()
 		return nil, fmt.Errorf("protect sqlite database: %w", err)
 	}
-	store := &Store{conn: conn, Queries: sqlc.New(conn)}
+	store := &Store{conn: conn, queue: newProcessingQueue(conn), Queries: sqlc.New(conn)}
 	if err := store.Migrate(ctx); err != nil {
 		conn.Close()
 		return nil, err

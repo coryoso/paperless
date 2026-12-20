@@ -2,10 +2,7 @@ import type { Job, ProgressEvent, UploadProgress } from "./types";
 import { isProcessingStatus } from "./upload";
 
 export type UploadTaskState =
-  | "uploading"
-  | "processing"
-  | "complete"
-  | "failed";
+  "uploading" | "processing" | "complete" | "failed";
 export type UploadTask = {
   id: string;
   jobID: string;

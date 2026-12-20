@@ -5,21 +5,20 @@ import (
 	"errors"
 	"os"
 	"time"
+
+	"paperless/internal/db"
 )
 
+// ProcessInboxOnce queues the current inbox files, then works until the queue is
+// empty. That includes work left behind by an interrupted process.
 func (p *Processor) ProcessInboxOnce(ctx context.Context) (int, error) {
-	queue := make(chan processingWork, cap(p.processingQueue))
-	done := make(chan struct{})
-	go func() { defer close(done); p.processQueue(ctx, queue) }()
-	count, err := p.queueInboxOnce(ctx, queue)
-	close(queue)
-	<-done
-	return count, errors.Join(err, ctx.Err())
+	count, err := p.queueInboxOnce(ctx)
+	return count, errors.Join(err, p.processQueue(ctx, true), ctx.Err())
 }
 
 // Observe the whole batch over one stability interval, then hand it to the
 // shared workers. The service can scan again while those documents process.
-func (p *Processor) queueInboxOnce(ctx context.Context, queue chan<- processingWork) (int, error) {
+func (p *Processor) queueInboxOnce(ctx context.Context) (int, error) {
 	if p.cfg.NeedsSetup() {
 		return 0, nil
 	}
@@ -27,12 +26,13 @@ func (p *Processor) queueInboxOnce(ctx context.Context, queue chan<- processingW
 	if err != nil {
 		return 0, err
 	}
+	queued, err := p.store.QueuedInputs(ctx)
+	if err != nil {
+		return 0, err
+	}
 	first := make(map[string]os.FileInfo, len(paths))
 	for _, path := range paths {
-		p.processingMu.Lock()
-		pending := p.inboxPending[path]
-		p.processingMu.Unlock()
-		if pending {
+		if queued[path] {
 			continue
 		}
 		info, err := os.Stat(path)
@@ -73,28 +73,12 @@ func (p *Processor) queueInboxOnce(ctx context.Context, queue chan<- processingW
 		if err := ctx.Err(); err != nil {
 			return count, err
 		}
-		p.processingMu.Lock()
-		if p.inboxPending[path] {
-			p.processingMu.Unlock()
-			continue
-		}
-		jobID := randomID()
-		err = p.createJob(ctx, jobID, path, info, nil)
-		if err == nil {
-			p.inboxPending[path] = true
-		}
-		p.processingMu.Unlock()
+		created, err := p.queueJob(ctx, db.QueuedWork{JobID: randomID(), Inbox: true}, path, info, nil)
 		if err != nil {
 			return count, err
 		}
-		select {
-		case queue <- processingWork{inbox: true, jobID: jobID, inputPath: path, scanTime: info.ModTime()}:
+		if created {
 			count++
-		case <-ctx.Done():
-			p.processingMu.Lock()
-			delete(p.inboxPending, path)
-			p.processingMu.Unlock()
-			return count, ctx.Err()
 		}
 	}
 	return count, nil
