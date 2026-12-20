@@ -662,7 +662,9 @@ function ProcessingWorkspace({
   return (
     <section className="workspace-grid">
       <aside className="queue-column">
-        <SectionHead title="Processing queue" meta={`${active} active`} />
+        <div className="queue-head">
+          <SectionHead title="Processing queue" meta={`${active} active`} />
+        </div>
         {entries.length ? (
           <div className="job-list">
             {entries.map((entry) => {
@@ -1064,7 +1066,9 @@ function ReviewWorkspace({
   return (
     <section className="workspace-grid">
       <aside className="queue-column">
-        <SectionHead title="Review queue" meta={`${jobs.length} waiting`} />
+        <div className="queue-head">
+          <SectionHead title="Review queue" meta={`${jobs.length} waiting`} />
+        </div>
         <JobList
           jobs={jobs}
           empty="Nothing needs review."
@@ -1111,44 +1115,42 @@ function Documents({
       .includes(query.toLowerCase()),
   );
   return (
-    <section className="documents-workspace">
-      <div className="documents-head">
-        <SectionHead title="All documents" meta={`${visible.length} shown`} />
-        <label className="search-field">
-          <FileSearch />
-          <input
-            aria-label="Search documents"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search documents"
-          />
-        </label>
-      </div>
-      <div className="workspace-grid">
-        <div className="queue-column">
-          <JobList
-            jobs={visible}
-            empty="No matching documents."
-            selectedID={selected?.id}
-            onSelect={(job) => onSelect(job.id)}
-            archiveRoot={archiveRoot}
-            showArchiveDetails
-            compact
-          />
-        </div>
-        <div className="detail-column">
-          {selected ? (
-            <JobDetail
-              job={selected}
-              folders={[]}
-              archiveRoot={archiveRoot}
-              onChanged={async () => {}}
-              onReprocess={onReprocess}
+    <section className="workspace-grid">
+      <aside className="queue-column">
+        <div className="queue-head documents-head">
+          <SectionHead title="All documents" meta={`${visible.length} shown`} />
+          <label className="search-field">
+            <FileSearch />
+            <input
+              aria-label="Search documents"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search documents"
             />
-          ) : (
-            <EmptyState icon={<Files />} title="Select a document" />
-          )}
+          </label>
         </div>
+        <JobList
+          jobs={visible}
+          empty="No matching documents."
+          selectedID={selected?.id}
+          onSelect={(job) => onSelect(job.id)}
+          archiveRoot={archiveRoot}
+          showArchiveDetails
+          compact
+        />
+      </aside>
+      <div className="detail-column">
+        {selected ? (
+          <JobDetail
+            job={selected}
+            folders={[]}
+            archiveRoot={archiveRoot}
+            onChanged={async () => {}}
+            onReprocess={onReprocess}
+          />
+        ) : (
+          <EmptyState icon={<Files />} title="Select a document" />
+        )}
       </div>
     </section>
   );
