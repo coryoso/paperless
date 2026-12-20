@@ -255,6 +255,7 @@ func (p *Processor) handler() http.Handler {
 	mux.HandleFunc("POST /api/internal/dashboard/notify", p.handleDashboardNotification)
 	mux.HandleFunc("GET /api/jobs", p.handleJobsAPI)
 	mux.HandleFunc("GET /api/jobs/{jobID}", p.handleJobAPI)
+	mux.HandleFunc("GET /api/jobs/{jobID}/destination", p.handleDestinationAPI)
 	mux.HandleFunc("GET /api/jobs/{jobID}/page-selection", p.handlePageSelection)
 	mux.HandleFunc("POST /api/jobs/{jobID}/page-selection", p.handlePageSelection)
 	mux.HandleFunc("GET /api/jobs/{jobID}/selected.pdf", p.handleSelectedPDF)
@@ -576,6 +577,22 @@ func (p *Processor) handleApproveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = p.syncFolderInventory(r.Context())
 	writeJSON(w, http.StatusOK, map[string]string{"final_path": finalPath})
+}
+
+// handleDestinationAPI tells the reviewer the name a file will really get.
+func (p *Processor) handleDestinationAPI(w http.ResponseWriter, r *http.Request) {
+	job, err := p.store.Queries.GetJob(r.Context(), r.PathValue("jobID"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	query := r.URL.Query()
+	path, renamed, err := p.archivePreview(job, query.Get("folder"), query.Get("filename"), query.Get("archive_mode") == "replace")
+	if err != nil {
+		writeAPIError(w, err, http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": path, "renamed": renamed})
 }
 
 func (p *Processor) handleRejectAPI(w http.ResponseWriter, r *http.Request) {

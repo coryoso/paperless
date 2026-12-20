@@ -121,10 +121,10 @@ func TestApplyAddresseeKeepsUncertainBusinessMattersInReview(t *testing.T) {
 	cfg.RecipientProfiles = []config.RecipientProfile{{ID: 1, Name: "Erika Muster", Scope: "personal"}}
 	d := document.Document{Lines: []document.Line{line(0.11, 0.19, "Erika Muster"), line(0.11, 0.21, "Waldweg 32"), line(0.11, 0.225, "12345 Lindenau")}}
 	wrong := Classification{Recipient: "stadtkasse", RecipientScope: "unknown", RecipientNeedsReview: true}
-	if c := ApplyAddressee(wrong, d, cfg, "Ihre Stromrechnung", nil, nil); c.RecipientProfileID != 1 || c.RecipientScope != "personal" || c.RecipientNeedsReview || c.DetectedRecipient != "erika-muster" {
+	if c := ApplyAddressee(wrong, d, cfg, "Ihre Stromrechnung", Learned{}); c.RecipientProfileID != 1 || c.RecipientScope != "personal" || c.RecipientNeedsReview || c.DetectedRecipient != "erika-muster" {
 		t.Fatalf("%+v", c)
 	}
-	if c := ApplyAddressee(wrong, d, cfg, "Gewerbesteuer 2026", nil, nil); !c.RecipientNeedsReview {
+	if c := ApplyAddressee(wrong, d, cfg, "Gewerbesteuer 2026", Learned{}); !c.RecipientNeedsReview {
 		t.Fatal("business matter addressed to a person was not flagged")
 	}
 }

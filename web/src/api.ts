@@ -1,6 +1,7 @@
 import type { PageChoice } from "./PageSelection";
 import type {
   Dashboard,
+  Destination,
   SimilarityResult,
   OCRPage,
   RecipientProfile,
@@ -63,6 +64,15 @@ export const api = {
     request<SimilarityResult>(
       `/api/jobs/${encodeURIComponent(jobID)}/similar`,
       { signal },
+    ),
+  destination: (
+    jobID: string,
+    data: { folder: string; filename: string; archive_mode?: string },
+    signal?: AbortSignal,
+  ) =>
+    request<Destination>(
+      `/api/jobs/${encodeURIComponent(jobID)}/destination?${new URLSearchParams(data)}`,
+      { cache: "no-store", signal },
     ),
   setEmbeddings: (data: {
     enabled: boolean;

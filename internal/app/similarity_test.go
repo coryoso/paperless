@@ -227,3 +227,51 @@ func TestSimilaritySkipsRejectedDocumentAndRecovers(t *testing.T) {
 		t.Fatalf("corrected document did not recover: %+v", state)
 	}
 }
+
+func TestNewDocumentIsComparedBeforeClassification(t *testing.T) {
+	p := reprocessTestProcessor(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "embeddinggemma:latest", "digest": "test"}}})
+			return
+		}
+		var input struct {
+			Input []string `json:"input"`
+		}
+		json.NewDecoder(r.Body).Decode(&input)
+		vectors := make([][]float32, len(input.Input))
+		for i := range vectors {
+			vectors[i] = []float32{1, 0}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"embeddings": vectors})
+	}))
+	p.cfg.Embeddings.Enabled = true
+	p.cfg.Embeddings.Endpoint = server.URL
+	create := func(id, status string) {
+		if err := p.store.Queries.CreateJob(t.Context(), sqlc.CreateJobParams{ID: id, Status: status, SourceFilename: id + ".pdf", ScanTimestamp: db.Now(), UpdatedAt: db.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		doc := document.Document{Version: document.Version, Blocks: []document.Block{{ID: 1, Page: 1, Content: "Fine for parking"}}}
+		if err := p.saveDocumentBlocks(t.Context(), id, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("approved", StatusArchived)
+	if _, err := p.store.Conn().Exec(`UPDATE jobs SET manual_override=1 WHERE id='approved'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.LearnApproval(t.Context(), db.Approval{JobID: "approved", Sender: "police", Folder: "Fines", Recipient: "Alex", RecipientScope: "personal"}); err != nil {
+		t.Fatal(err)
+	}
+	p.indexSimilarity(t.Context())
+	create("new-scan", StatusOCRComplete)
+	got := p.similarExamples(t.Context(), "new-scan", nil)
+	if len(got) != 1 || got[0].Folder != "Fines" || got[0].Sender != "police" || got[0].Approvals != 1 {
+		t.Fatalf("examples=%+v", got)
+	}
+	// Filing continues when the embedding service is down.
+	server.Close()
+	if got := p.similarExamples(t.Context(), "new-scan", nil); got != nil {
+		t.Fatalf("examples without a service: %+v", got)
+	}
+}

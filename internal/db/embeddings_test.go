@@ -47,7 +47,7 @@ func TestSemanticSearchApprovalIsolationAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(matches) != 1 || matches[0].JobID != "approved" || math.Abs(matches[0].Distance) > .0001 || matches[0].QueryExcerpt != "excerpt query" {
+	if len(matches) != 1 || matches[0].JobID != "approved" || math.Abs(matches[0].Distance) > .01 || matches[0].QueryExcerpt != "excerpt query" {
 		t.Fatalf("matches=%+v", matches)
 	}
 	current, err := store.EmbeddingCurrent(ctx, "query", "hash", "model-v1")

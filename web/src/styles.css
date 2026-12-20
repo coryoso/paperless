@@ -836,6 +836,15 @@ button:disabled {
   color: var(--orange-dark);
   font-size: 11px;
 }
+.resolved-path svg {
+  flex: none;
+}
+.name-taken {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+}
 .resolved-path span {
   overflow-wrap: anywhere;
 }
@@ -1485,6 +1494,53 @@ button:disabled {
   overflow: auto;
   overscroll-behavior: contain;
   padding-right: 8px;
+}
+.folder-suggestions {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.folder-suggestion {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--white);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.folder-suggestion[aria-pressed="true"] {
+  border-color: var(--orange);
+  box-shadow: inset 0 0 0 1px var(--orange);
+}
+.folder-suggestion svg {
+  flex: none;
+  width: 16px;
+  color: var(--orange-dark);
+}
+.folder-suggestion > span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.folder-suggestion strong {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.folder-suggestion small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .folder-picker-head {
   display: flex;

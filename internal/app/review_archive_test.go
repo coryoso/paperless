@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,4 +273,46 @@ func TestPageSelectionWithArchiveReplacement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDestinationPreviewShowsTheNameThatIsSaved(t *testing.T) {
+	p, id, old, _ := archivedReviewFixture(t)
+	letters := filepath.Dir(old)
+	if err := os.WriteFile(filepath.Join(letters, "taken.pdf"), []byte("unrelated PDF"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		folder, filename, mode, want string
+		renamed                      bool
+	}{
+		{"Letters", "free.pdf", "replace", "free.pdf", false},
+		{"Letters", "old.pdf", "replace", "old.pdf", false},
+		{"Letters", "old.pdf", "keep_both", "old-2.pdf", true},
+		{"Letters", "taken.pdf", "replace", "taken-2.pdf", true},
+		{"New folder", "free.pdf", "", "free.pdf", false},
+	} {
+		query := url.Values{"folder": {tt.folder}, "filename": {tt.filename}, "archive_mode": {tt.mode}}
+		request := httptest.NewRequest(http.MethodGet, "/?"+query.Encode(), nil)
+		request.SetPathValue("jobID", id)
+		response := httptest.NewRecorder()
+		p.handleDestinationAPI(response, request)
+		var got struct {
+			Path    string
+			Renamed bool
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join(p.cfg.Paths.ArchiveRoot, tt.folder, tt.want); got.Path != want || got.Renamed != tt.renamed {
+			t.Errorf("%+v: got %+v", tt, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(p.cfg.Paths.ArchiveRoot, "New folder")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the preview created a folder: %v", err)
+	}
+	response := approveReviewAPI(t, p, id, "Letters", "taken.pdf", "replace")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "taken-2.pdf") {
+		t.Fatalf("approve: %d %s", response.Code, response.Body.String())
+	}
+	assertArchiveContent(t, filepath.Join(letters, "taken.pdf"), "unrelated PDF")
 }

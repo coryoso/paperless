@@ -14,6 +14,7 @@ type EmbeddingMatch struct {
 	JobID          string  `json:"job_id"`
 	Filename       string  `json:"filename"`
 	Folder         string  `json:"folder"`
+	Sender         string  `json:"-"`
 	Recipient      string  `json:"recipient"`
 	RecipientScope string  `json:"recipient_scope"`
 	Excerpt        string  `json:"excerpt"`
@@ -138,7 +139,7 @@ func (s *Store) SimilarDocuments(ctx context.Context, jobID, model string) ([]Em
  WHERE source.job_id=? AND source.model_key=? AND target.centroid IS NOT NULL
  AND EXISTS (SELECT 1 FROM routing_examples WHERE source_job_id=target.job_id)
  ORDER BY vec_distance_cosine(source.centroid,target.centroid),target.job_id LIMIT ?
- ) SELECT c.job_id,r.filename,r.folder,r.recipient,r.recipient_scope,c.excerpt,c.vector
+ ) SELECT c.job_id,r.filename,r.folder,r.sender,r.recipient,r.recipient_scope,c.excerpt,c.vector
  FROM candidates candidate
  JOIN embedding_chunks c ON c.job_id=candidate.job_id
  JOIN routing_examples r ON r.id=(SELECT MAX(id) FROM routing_examples WHERE source_job_id=c.job_id)
@@ -151,32 +152,21 @@ func (s *Store) SimilarDocuments(ctx context.Context, jobID, model string) ([]Em
 		return nil, err
 	}
 
-	best := map[string]EmbeddingMatch{}
-	for _, candidate := range candidates {
-		for _, query := range source {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if len(candidate.vector) != len(query.vector) {
-				return nil, errors.New("inconsistent cached embedding dimensions")
-			}
-			var dot float64
-			for i, v := range query.vector {
-				dot += float64(v) * float64(candidate.vector[i])
-			}
-			match := candidate.match
-			match.Distance = 1 - max(-1, min(1, dot))
-			match.QueryExcerpt = query.excerpt
-			previous, ok := best[match.JobID]
-			if !ok || match.Distance < previous.Distance ||
-				(match.Distance == previous.Distance && (match.Excerpt < previous.Excerpt ||
-					(match.Excerpt == previous.Excerpt && match.QueryExcerpt < previous.QueryExcerpt))) {
-				best[match.JobID] = match
-			}
+	// Candidates are ordered by document, so each one is a consecutive run.
+	for start := 0; start < len(candidates); {
+		end := start + 1
+		for end < len(candidates) && candidates[end].match.JobID == candidates[start].match.JobID {
+			end++
 		}
-	}
-	for _, match := range best {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		match, err := compareSections(source, candidates[start:end])
+		if err != nil {
+			return nil, err
+		}
 		matches = append(matches, match)
+		start = end
 	}
 	sort.Slice(matches, func(i, j int) bool {
 		if matches[i].Distance == matches[j].Distance {
@@ -185,6 +175,51 @@ func (s *Store) SimilarDocuments(ctx context.Context, jobID, model string) ([]Em
 		return matches[i].Distance < matches[j].Distance
 	})
 	return matches[:min(5, len(matches))], nil
+}
+
+// compareSections scores how well two documents cover each other. Every passage
+// counts by its length, so a shared fragment such as "Datum" cannot make unrelated
+// letters look identical. The closest pair of passages is kept for display.
+func compareSections(source []sourceSection, candidate []candidateSection) (EmbeddingMatch, error) {
+	match := candidate[0].match
+	closest := math.Inf(-1)
+	bestSource, bestCandidate := make([]float64, len(source)), make([]float64, len(candidate))
+	for i := range bestSource {
+		bestSource[i] = -1
+	}
+	for j := range bestCandidate {
+		bestCandidate[j] = -1
+	}
+	for i, query := range source {
+		for j, section := range candidate {
+			if len(section.vector) != len(query.vector) {
+				return match, errors.New("inconsistent cached embedding dimensions")
+			}
+			var dot float64
+			for n, v := range query.vector {
+				dot += float64(v) * float64(section.vector[n])
+			}
+			dot = max(-1, min(1, dot))
+			bestSource[i], bestCandidate[j] = max(bestSource[i], dot), max(bestCandidate[j], dot)
+			if dot > closest {
+				closest = dot
+				match.QueryExcerpt, match.Excerpt = query.excerpt, section.match.Excerpt
+			}
+		}
+	}
+	var sourceScore, sourceLength, candidateScore, candidateLength float64
+	for i, query := range source {
+		length := float64(max(1, len(query.excerpt)))
+		sourceScore += bestSource[i] * length
+		sourceLength += length
+	}
+	for j, section := range candidate {
+		length := float64(max(1, len(section.match.Excerpt)))
+		candidateScore += bestCandidate[j] * length
+		candidateLength += length
+	}
+	match.Distance = 1 - (sourceScore/sourceLength+candidateScore/candidateLength)/2
+	return match, nil
 }
 
 type sourceSection struct {
@@ -222,7 +257,7 @@ func readCandidateSections(rows *sql.Rows) ([]candidateSection, error) {
 		var section candidateSection
 		var data []byte
 		m := &section.match
-		if err := rows.Scan(&m.JobID, &m.Filename, &m.Folder, &m.Recipient, &m.RecipientScope, &m.Excerpt, &data); err != nil {
+		if err := rows.Scan(&m.JobID, &m.Filename, &m.Folder, &m.Sender, &m.Recipient, &m.RecipientScope, &m.Excerpt, &data); err != nil {
 			return nil, err
 		}
 		var err error

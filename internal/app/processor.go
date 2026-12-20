@@ -376,13 +376,11 @@ func (p *Processor) processJob(ctx context.Context, work processingWork, reporte
 	if err != nil {
 		return err
 	}
-	routingFolders := candidateFolders(ocrResult.Text, folders, 24)
-	reporter.Info("classify", "folders", fmt.Sprintf("Selected %d of %d existing archive folders for routing.", len(routingFolders), len(folders)), len(routingFolders), len(folders), 87)
 	p.readDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
 	if err := p.saveDocumentBlocks(ctx, jobID, ocrResult.BlockDocument); err != nil {
 		return err
 	}
-	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(inboxPath), work.scanTime, folders, reporter, ocrResult.BlockDocument)
+	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(inboxPath), work.scanTime, folders, p.similarExamples(ctx, jobID, reporter), reporter, ocrResult.BlockDocument)
 	classify.ApplyUnified(&classification, ocrResult.BlockDocument.Unified)
 	classificationJSON, _ := json.Marshal(classification)
 	if err := p.store.Queries.SetClassified(ctx, sqlc.SetClassifiedParams{
@@ -417,14 +415,15 @@ func (p *Processor) processJob(ctx context.Context, work processingWork, reporte
 	}
 	decision := policy.Evaluate(ctx, p.cfg, p.store.Queries, classification)
 	if decision.AutoFile && !forceReview {
-		finalPath, err := p.finalPath(classification.SuggestedFolder, classification.SuggestedFilename)
+		finalPath, err := p.archiveDestination(classification.SuggestedFolder, classification.SuggestedFilename)
 		if err != nil {
 			return err
 		}
 		reporter.Info("archive", "move", "Moving document into the archive.", 0, 0, 98)
-		if err := moveFile(ocrResult.SearchablePDF, finalPath); err != nil {
+		if finalPath, err = copyToFreePath(ocrResult.SearchablePDF, finalPath); err != nil {
 			return err
 		}
+		logCleanup(removeJobArtifact(ocrResult.SearchablePDF, false), jobID)
 		// The file has moved: canceling now must not lead to filing it again.
 		if err := p.store.Queries.SetArchived(context.WithoutCancel(ctx), sqlc.SetArchivedParams{
 			CurrentPath: finalPath, FinalPath: finalPath, Status: StatusArchived, UpdatedAt: db.Now(), ID: jobID,
@@ -494,7 +493,8 @@ func (p *Processor) dryRunFile(ctx context.Context, path string, runID string, r
 		return DryRunResult{}, err
 	}
 	p.readDocumentBlocks(ctx, &ocrResult.BlockDocument, reporter)
-	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(path), info.ModTime(), folders, reporter, ocrResult.BlockDocument)
+	// A dry run stores nothing, so it has no index entry to compare.
+	classification := p.classifyDocument(ctx, ocrResult.ReadingText(), filepath.Base(path), info.ModTime(), folders, nil, reporter, ocrResult.BlockDocument)
 	classify.ApplyUnified(&classification, ocrResult.BlockDocument.Unified)
 	reporter.Info("policy", "evaluate", "Checking auto-file policy.", 0, 0, 97)
 	decision := policy.Evaluate(ctx, p.cfg, p.store.Queries, classification)
@@ -1079,15 +1079,16 @@ func skipUnreadable(entry os.DirEntry) error {
 	return nil
 }
 
-func (p *Processor) finalPath(folder, filename string) (string, error) {
-	path, err := p.archiveDestination(folder, filename)
+// archiveDestination returns the wanted archive path and creates its folder.
+func (p *Processor) archiveDestination(folder, filename string) (string, error) {
+	path, err := p.archiveFile(folder, filename)
 	if err != nil {
 		return "", err
 	}
-	return uniquePath(path), nil
+	return path, os.MkdirAll(filepath.Dir(path), 0o755)
 }
 
-func (p *Processor) archiveDestination(folder, filename string) (string, error) {
+func (p *Processor) archiveFile(folder, filename string) (string, error) {
 	root := p.cfg.Paths.ArchiveRoot
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
@@ -1104,9 +1105,6 @@ func (p *Processor) archiveDestination(folder, filename string) (string, error) 
 	rel, err := filepath.Rel(root, destination)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", errors.New("folder must be a relative path inside the archive root")
-	}
-	if err := os.MkdirAll(destination, 0o755); err != nil {
-		return "", err
 	}
 	if filename == "" {
 		filename = "scan.pdf"
@@ -1160,19 +1158,21 @@ func moveFile(src, dst string) error {
 	return os.Remove(src)
 }
 
+// uniquePath adds a number to a name that is already taken. It never returns the
+// path of an existing file.
 func uniquePath(path string) string {
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return path
 	}
 	ext := filepath.Ext(path)
 	stem := strings.TrimSuffix(path, ext)
 	for i := 2; i < 10000; i++ {
 		candidate := fmt.Sprintf("%s-%d%s", stem, i, ext)
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
 			return candidate
 		}
 	}
-	return path
+	return stem + "-" + randomID() + ext
 }
 
 func safePDFName(name string) string {

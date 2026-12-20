@@ -48,6 +48,9 @@ export type Job = {
   };
 };
 
+// Where an approval would save the file. A taken name gets a number.
+export type Destination = { path: string; renamed: boolean };
+
 export type SimilarityResult = {
   status: "disabled" | "indexing" | "ready" | "unavailable" | "no_text";
   message: string;

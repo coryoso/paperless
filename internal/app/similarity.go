@@ -9,11 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"paperless/internal/classify"
 	"paperless/internal/config"
 	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
 	"paperless/internal/document"
 	"paperless/internal/embeddings"
+	"paperless/internal/progress"
 )
 
 type similarityState struct {
@@ -79,7 +81,6 @@ func (p *Processor) indexSimilarity(ctx context.Context) {
 		return
 	}
 	failures := map[string]string{}
-documents:
 	for _, job := range jobs {
 		if ctx.Err() != nil {
 			return
@@ -109,44 +110,15 @@ documents:
 				fail(err)
 				return
 			}
-			chunks, blockIDs, err := embeddings.UnifiedChunks(blocks)
-			if err != nil {
-				failures[job.ID] = err.Error()
+			err := p.embedDocument(ctx, client, model, job.ID, hash, blocks)
+			var inputErr *embeddings.InputError
+			if errors.As(err, &inputErr) {
+				failures[job.ID] = inputErr.Error()
 				continue
 			}
-			var vectors [][]float32
-			for start := 0; start < len(chunks); start += 8 {
-				batch, err := client.Embed(ctx, chunks[start:min(start+8, len(chunks))])
-				if err != nil {
-					var inputErr *embeddings.InputError
-					if errors.As(err, &inputErr) {
-						failures[job.ID] = inputErr.Error()
-						continue documents
-					}
-					fail(err)
-					return
-				}
-				vectors = append(vectors, batch...)
-			}
-			latest, err := client.Identity(ctx)
-			if err != nil {
-				fail(err)
-				return
-			}
-			if latest != model {
-				fail(errors.New("The embedding model changed. The index will rebuild on the next pass."))
-				return
-			}
-
-			// Hold the same short lock used by saved JSON changes through index commit.
-			p.blocksMu.Lock()
-			fresh, err := p.store.DocumentBlocks(ctx, job.ID)
-			if err != nil || documentSignature(fresh) != hash {
-				p.blocksMu.Unlock()
+			if errors.Is(err, errDocumentChanged) {
 				continue
 			}
-			err = p.store.SaveDocumentEmbedding(ctx, job.ID, hash, model, chunks, vectors, blockIDs)
-			p.blocksMu.Unlock()
 			if err != nil {
 				fail(err)
 				return
@@ -160,6 +132,77 @@ documents:
 	state.Skipped = len(failures)
 	state.Failures = failures
 	p.setSimilarity(state)
+}
+
+var errDocumentChanged = errors.New("The document changed while it was being indexed.")
+
+// embedDocument stores the vectors for one version of a document. An InputError
+// means that only this document cannot be indexed.
+func (p *Processor) embedDocument(ctx context.Context, client embeddings.Client, model, jobID, hash string, blocks document.Document) error {
+	chunks, blockIDs, err := embeddings.UnifiedChunks(blocks)
+	if err != nil {
+		return &embeddings.InputError{Message: err.Error()}
+	}
+	var vectors [][]float32
+	for start := 0; start < len(chunks); start += 8 {
+		batch, err := client.Embed(ctx, chunks[start:min(start+8, len(chunks))])
+		if err != nil {
+			return err
+		}
+		vectors = append(vectors, batch...)
+	}
+	latest, err := client.Identity(ctx)
+	if err != nil {
+		return err
+	}
+	if latest != model {
+		return errors.New("The embedding model changed. The index will rebuild on the next pass.")
+	}
+
+	// Hold the same short lock used by saved JSON changes through index commit.
+	p.blocksMu.Lock()
+	defer p.blocksMu.Unlock()
+	fresh, err := p.store.DocumentBlocks(ctx, jobID)
+	if err != nil || documentSignature(fresh) != hash {
+		return errDocumentChanged
+	}
+	return p.store.SaveDocumentEmbedding(ctx, jobID, hash, model, chunks, vectors, blockIDs)
+}
+
+// similarExamples indexes a new document before it is classified, so the folders
+// of its closest approved documents can guide the suggestion. Classification
+// continues without them if the embedding model is unavailable.
+func (p *Processor) similarExamples(ctx context.Context, jobID string, reporter progress.Reporter) []classify.RoutingExample {
+	if !p.cfg.Embeddings.Enabled {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(p.cfg.Embeddings.TimeoutSeconds)*time.Second)
+	defer cancel()
+	matches, err := func() ([]db.EmbeddingMatch, error) {
+		client := embeddings.Client{Config: p.cfg.Embeddings}
+		model, err := client.Identity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		blocks, err := p.store.DocumentBlocks(ctx, jobID)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.embedDocument(ctx, client, model, jobID, documentSignature(blocks), blocks); err != nil {
+			return nil, err
+		}
+		return p.store.SimilarDocuments(ctx, jobID, model)
+	}()
+	if err != nil {
+		reporter.Warn("classify", "similar", "Could not compare similar documents: "+err.Error(), 0, 0, 89)
+		return nil
+	}
+	examples := []classify.RoutingExample{}
+	for _, m := range matches {
+		examples = append(examples, classify.RoutingExample{Sender: m.Sender, Recipient: m.Recipient, RecipientScope: m.RecipientScope, Folder: m.Folder, Filename: m.Filename, Approvals: 1})
+	}
+	reporter.Info("classify", "similar", fmt.Sprintf("Found %d similar approved documents.", len(examples)), 0, 0, 89)
+	return examples
 }
 
 func (p *Processor) similarityBlocks(ctx context.Context, job sqlc.Job) (document.Document, error) {

@@ -109,8 +109,8 @@ func (p *Processor) prepareReviewArchive(ctx context.Context, job sqlc.Job, dest
 		}
 		a.backup = backupPath
 	}
-	path := uniquePath(destination)
-	if err := copyArchiveExclusive(stagedPath, path); err != nil {
+	path, err := copyToFreePath(stagedPath, destination)
+	if err != nil {
 		return nil, fmt.Errorf("save reviewed file: %w", err)
 	}
 	a.path = path
@@ -146,6 +146,32 @@ func (p *Processor) validateArchiveFile(path string) error {
 		return errors.New("file must be inside the archive root; choose Keep both files if the previous file is elsewhere")
 	}
 	return nil
+}
+
+// copyToFreePath saves a file without ever replacing another one. If the name is
+// taken, also by a file that appears at the last moment, it adds a number.
+func copyToFreePath(source, destination string) (string, error) {
+	for attempt := 0; ; attempt++ {
+		path := uniquePath(destination)
+		err := copyArchiveExclusive(source, path)
+		if err == nil || attempt == 4 || !errors.Is(err, os.ErrExist) {
+			return path, err
+		}
+	}
+}
+
+// archivePreview reports where an approval would save the file, without creating
+// anything.
+func (p *Processor) archivePreview(job sqlc.Job, folder, filename string, replace bool) (path string, renamed bool, err error) {
+	destination, err := p.archiveFile(folder, filename)
+	if err != nil {
+		return "", false, err
+	}
+	if replace && sameFile(job.FinalPath, destination) {
+		return destination, false, nil
+	}
+	path = uniquePath(destination)
+	return path, path != destination, nil
 }
 
 // Use exclusive creation instead of rename (which can overwrite another file)
