@@ -120,7 +120,13 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain_path"
           security unlock-keychain -p "$keychain_password" "$keychain_path"
           security import "$certificate_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path" >/dev/null
-          security import "$developer_id_ca_path" -A -t cert -f x509 -k "$keychain_path" >/dev/null
+          # A .p12 exported with its certificate chain already contains the
+          # intermediate, and importing it a second time fails.
+          ca_fingerprint="$(openssl x509 -inform DER -in "$developer_id_ca_path" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
+          keychain_certificates="$(security find-certificate -a -Z "$keychain_path")"
+          if [[ "$keychain_certificates" != *"$ca_fingerprint"* ]]; then
+            security import "$developer_id_ca_path" -A -t cert -f x509 -k "$keychain_path" >/dev/null
+          fi
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain_path"
           security list-keychains -d user -s "$keychain_path"
           identity="$(security find-identity -v -p codesigning "$keychain_path" | awk '/Developer ID Application/ { print $2; exit }')"
