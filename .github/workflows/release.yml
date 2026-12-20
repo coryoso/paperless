@@ -3,6 +3,14 @@ name: Release
 on:
   release:
     types: [published]
+  # Builds a published release again, for example after a failed run. Unlike
+  # re-running the job, this uses the workflow from the branch it is started on.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an already published release, such as v1.2.3
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -11,12 +19,13 @@ jobs:
   release:
     runs-on: macos-15
     env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
       TAP_REPOSITORY: ${{ github.repository_owner }}/homebrew
     steps:
       - name: Check out the released source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -30,20 +39,35 @@ jobs:
           bun-version-file: .bun-version
 
       - name: Validate the release tag
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
             echo "Release tag must look like v1.2.3 or v1.2.3-rc.1"
             exit 1
           fi
 
+      - name: Check the published release
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != "false" ]]; then
+            echo "${RELEASE_TAG} is still a draft; publish it first." >&2
+            exit 1
+          fi
+          # Only the latest stable release may update Homebrew, so rebuilding an
+          # older one cannot downgrade the formula.
+          latest="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          if [[ "$latest" == "$RELEASE_TAG" ]]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "latest=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check formatting, lint, build web assets, and test
         run: make fmt-check lint web-test test-unit
 
       - name: Build macOS binaries
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
@@ -73,7 +97,6 @@ jobs:
       - name: Sign macOS binaries
         id: signing
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
           REQUIRE_APPLE_SIGNING: ${{ vars.REQUIRE_APPLE_SIGNING }}
@@ -120,7 +143,13 @@ jobs:
           security set-keychain-settings -lut 21600 "$keychain_path"
           security unlock-keychain -p "$keychain_password" "$keychain_path"
           security import "$certificate_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path" >/dev/null
-          security import "$developer_id_ca_path" -A -t cert -f x509 -k "$keychain_path" >/dev/null
+          # A .p12 exported with its certificate chain already contains the
+          # intermediate, and importing it a second time fails.
+          ca_fingerprint="$(openssl x509 -inform DER -in "$developer_id_ca_path" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
+          keychain_certificates="$(security find-certificate -a -Z "$keychain_path")"
+          if [[ "$keychain_certificates" != *"$ca_fingerprint"* ]]; then
+            security import "$developer_id_ca_path" -A -t cert -f x509 -k "$keychain_path" >/dev/null
+          fi
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain_path"
           security list-keychains -d user -s "$keychain_path"
           identity="$(security find-identity -v -p codesigning "$keychain_path" | awk '/Developer ID Application/ { print $2; exit }')"
@@ -174,7 +203,6 @@ jobs:
       - name: Notarize signed macOS binaries
         if: ${{ steps.signing.outputs.signed == 'true' }}
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
@@ -204,7 +232,6 @@ jobs:
 
       - name: Package macOS archives
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           DEVELOPER_ID_SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
           set -euo pipefail
@@ -245,11 +272,10 @@ jobs:
       - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/checksums.txt --clobber
 
       - name: Check out the Homebrew tap
-        if: ${{ !github.event.release.prerelease }}
+        if: ${{ steps.published.outputs.latest == 'true' }}
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: ${{ env.TAP_REPOSITORY }}
@@ -257,9 +283,8 @@ jobs:
           ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
 
       - name: Update the stable formula
-        if: ${{ !github.event.release.prerelease }}
+        if: ${{ steps.published.outputs.latest == 'true' }}
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           SOURCE_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -274,10 +299,8 @@ jobs:
             .github/homebrew/paperless.rb.tmpl > homebrew-tap/Formula/paperless.rb
 
       - name: Publish the formula
-        if: ${{ !github.event.release.prerelease }}
+        if: ${{ steps.published.outputs.latest == 'true' }}
         working-directory: homebrew-tap
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
