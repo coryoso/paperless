@@ -183,7 +183,7 @@ func run(args []string) error {
 		fmt.Printf("Auto-file:      %v\n", result.WouldAutoFile)
 		fmt.Printf("Confidence:     %.2f\n", result.Classification.Confidence)
 		fmt.Printf("Paper action:   %s\n", result.Classification.PhysicalOriginalAction)
-		fmt.Printf("OCR text:       %s\n", result.TextPath)
+		fmt.Printf("OCR text:\n%s\n", result.OCRText)
 		return nil
 	case "serve":
 		cfg, err := config.Load(*configPath)

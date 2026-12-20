@@ -86,6 +86,12 @@ func (p *Processor) retryJob(ctx context.Context, jobID string) (string, error) 
 	}(); err != nil {
 		return "", err
 	}
+	// The job now points to the new input, so earlier ones are superseded.
+	if previous, err := validateJobArtifact(jobArtifact{path: job.CurrentPath, roots: []string{filepath.Join(p.cfg.Paths.Processing, "uploads")}}); err == nil {
+		logCleanup(removeJobArtifact(previous, false), job.ID)
+		p.removeEmptyUploadDir(job.CurrentPath)
+	}
+	logCleanup(p.removeJobInputs(ctx, job.ID), job.ID)
 
 	p.notifyDashboard()
 	scanTime, err := time.Parse(time.RFC3339, job.ScanTimestamp)

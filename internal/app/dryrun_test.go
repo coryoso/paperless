@@ -29,7 +29,13 @@ func TestDryRunLocalAcceptancePDF(t *testing.T) {
 
 	pdfPath := localAcceptancePDFPath(t)
 	cfg := acceptanceConfig(t)
-	result, err := DryRunFile(t.Context(), cfg, pdfPath)
+	processor, cleanup, err := newProcessor(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	// Keep the workspace, which the package-level DryRunFile removes.
+	result, err := processor.DryRunFile(t.Context(), pdfPath)
 	if err != nil {
 		t.Fatal(err)
 	}

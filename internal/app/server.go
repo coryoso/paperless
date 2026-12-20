@@ -199,6 +199,10 @@ func (p *Processor) serve(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
+	// Holding the port means no other service is running. Nothing is queued yet.
+	if err := p.cleanProcessingLeftovers(ctx); err != nil {
+		slog.Warn("could not remove all processing leftovers", "error", err)
+	}
 	relayConfig := p.cfg
 	relayConfig.Service.Port = listener.Addr().(*net.TCPAddr).Port
 	stopRelay, err := p.startDashboardRelay(relayConfig.DashboardURL())
@@ -414,6 +418,12 @@ func (p *Processor) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
+	created := false
+	defer func() {
+		if !created {
+			_ = os.RemoveAll(uploadDir)
+		}
+	}()
 	uploadPath := filepath.Join(uploadDir, filename)
 	out, err := os.Create(uploadPath)
 	if err != nil {
@@ -439,6 +449,7 @@ func (p *Processor) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
+	created = true
 	state.publish(progressEvent("upload", "saved", "Upload stored; document processing queued.", 6))
 	select {
 	case p.processingQueue <- processingWork{jobID: jobID, inputPath: uploadPath, scanTime: info.ModTime(), state: state}:
