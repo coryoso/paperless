@@ -61,8 +61,10 @@ func (p *Processor) retryJob(ctx context.Context, jobID string) (string, error) 
 		return "", err
 	}
 	p.removeSupersededInputs(ctx, job)
+	state := p.runs.open(runID, "")
+	state.publish(progressEvent("prepare", "queued", "Reprocessing queued; results will return to Review.", 6))
+	p.persistRun(state, job.ID)
 	p.notifyDashboard()
-	p.runs.open(runID, "").publish(progressEvent("prepare", "queued", "Reprocessing queued; results will return to Review.", 6))
 	p.wakeQueue()
 	p.removeSupersededCopies(ctx, job, inputPath)
 	_ = p.store.Queries.AddEvent(ctx, sqlc.AddEventParams{JobID: job.ID, CreatedAt: db.Now(), Level: "info", Message: "reprocessing requested"})

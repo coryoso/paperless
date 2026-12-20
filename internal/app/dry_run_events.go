@@ -23,6 +23,9 @@ type runState struct {
 	done        bool
 	subscribers map[chan progress.Event]struct{}
 	mu          sync.Mutex
+
+	saveMu sync.Mutex // Keeps an older history from overwriting a newer one.
+	save   func([]progress.Event)
 }
 
 func newRunRegistry() *runRegistry {
@@ -68,6 +71,12 @@ func (r *runRegistry) get(id string) (*runState, bool) {
 	return state, ok
 }
 
+func (r *runRegistry) remove(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.runs, id)
+}
+
 func (r *runRegistry) pruneLocked() {
 	const maxRuns = 32
 	if len(r.runs) < maxRuns {
@@ -87,7 +96,39 @@ func (s *runState) reporter() progress.Reporter {
 	})
 }
 
+// restore adds the history saved before a restart to a run that has none.
+func (s *runState) restore(events []progress.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.events) == 0 {
+		s.events = events
+	}
+}
+
+// persist saves the history now and after every later event.
+func (s *runState) persist(save func([]progress.Event)) {
+	s.saveMu.Lock()
+	s.save = save
+	s.saveMu.Unlock()
+	s.saveEvents()
+}
+
+func (s *runState) saveEvents() {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.save == nil {
+		return
+	}
+	s.mu.Lock()
+	events := append([]progress.Event(nil), s.events...)
+	s.mu.Unlock()
+	if len(events) > 0 {
+		s.save(events)
+	}
+}
+
 func (s *runState) publish(event progress.Event) {
+	defer s.saveEvents() // Runs last, after releasing the lock.
 	if event.At.IsZero() {
 		event.At = time.Now().UTC()
 	}
@@ -110,6 +151,7 @@ func (s *runState) publish(event progress.Event) {
 }
 
 func (s *runState) finish(err error) {
+	defer s.saveEvents()
 	event := progress.Event{
 		At:      time.Now().UTC(),
 		Level:   "info",

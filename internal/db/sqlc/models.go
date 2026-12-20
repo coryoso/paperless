@@ -96,6 +96,12 @@ type Job struct {
 	TextSource             string  `json:"text_source"`
 }
 
+type JobProgress struct {
+	JobID      string `json:"job_id"`
+	RunID      string `json:"run_id"`
+	EventsJson string `json:"events_json"`
+}
+
 type RecipientAddress struct {
 	Address string `json:"address"`
 }

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Job, ProgressEvent, UploadProgress } from "./types";
 import {
+  jobTask,
   mergeUploadProgress,
   reconcileUpload,
   type UploadTask,
@@ -104,4 +105,26 @@ test("durable job state settles an upload when its run history was lost", () => 
   ]);
   expect(failed.state).toBe("failed");
   expect(failed.error).toBe("OCR failed");
+});
+
+test("a reloaded page shows saved steps until the stream has newer ones", () => {
+  const job = {
+    id: "job-1",
+    source_filename: "scan.pdf",
+    scan_timestamp: sending.at,
+    status: "processing",
+    error: "",
+  } as Job;
+  const ocr = { ...received, phase: "ocr", percent: 40 };
+  const saved = { run_id: "run-1", events: [received, ocr] };
+  const reloaded = jobTask(job, saved);
+  expect(reloaded.state).toBe("processing");
+  expect(reloaded.events.at(-1)).toEqual(ocr);
+  expect(jobTask(job, saved, [received]).events).toEqual(saved.events);
+  expect(jobTask(job, saved, [received, ocr, done]).events).toHaveLength(3);
+  expect(jobTask(job).events).toEqual([]);
+  expect(
+    jobTask({ ...job, status: "failed", error: "OCR failed" }, saved),
+  ).toMatchObject({ state: "failed", error: "OCR failed" });
+  expect(jobTask({ ...job, status: "archived" }, saved).state).toBe("complete");
 });

@@ -73,6 +73,7 @@ type dashboardResponse struct {
 	ReviewJobs         []jobView                 `json:"review_jobs"`
 	RecentJobs         []jobView                 `json:"recent_jobs"`
 	AllJobs            []jobView                 `json:"all_jobs"`
+	Progress           map[string]db.JobProgress `json:"progress"`
 	RecipientProfiles  []config.RecipientProfile `json:"recipient_profiles"`
 	RecipientAddresses []string                  `json:"recipient_addresses"`
 	LearningCount      int64                     `json:"learning_count"`
@@ -324,6 +325,11 @@ func (p *Processor) handleDashboardAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
+	currentProgress, err := p.store.CurrentProgress(r.Context())
+	if err != nil {
+		writeAPIError(w, err, http.StatusInternalServerError)
+		return
+	}
 	folders, err := p.folders(r.Context())
 	if err != nil {
 		writeAPIError(w, err, http.StatusInternalServerError)
@@ -383,6 +389,7 @@ func (p *Processor) handleDashboardAPI(w http.ResponseWriter, r *http.Request) {
 		ReviewJobs: jobsToViews(reviews),
 		RecentJobs: jobsToViews(recent),
 		AllJobs:    jobsToViews(all),
+		Progress:   currentProgress,
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -475,6 +482,7 @@ func (p *Processor) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created = true
+	p.persistRun(state, jobID)
 	writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "job_id": jobID})
 }
 

@@ -62,7 +62,11 @@ export type SimilarityResult = {
   }[];
 };
 
+export type JobProgress = { run_id: string; events: ProgressEvent[] };
+
 export type Dashboard = {
+  // Progress of unfinished and recently finished documents, by document ID.
+  progress?: Record<string, JobProgress>;
   build?: {
     version: string;
     commit: string;
