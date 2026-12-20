@@ -197,6 +197,10 @@ func (p *Processor) serve(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
+	// Holding the port means no other service is running, and no worker has started.
+	if err := p.cleanProcessingLeftovers(ctx); err != nil {
+		slog.Warn("could not remove all processing leftovers", "error", err)
+	}
 	relayConfig := p.cfg
 	relayConfig.Service.Port = listener.Addr().(*net.TCPAddr).Port
 	stopRelay, err := p.startDashboardRelay(relayConfig.DashboardURL())
@@ -420,6 +424,12 @@ func (p *Processor) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
+	created := false
+	defer func() {
+		if !created {
+			_ = os.RemoveAll(uploadDir)
+		}
+	}()
 	uploadPath := filepath.Join(uploadDir, filename)
 	out, err := os.Create(uploadPath)
 	if err != nil {
@@ -448,6 +458,7 @@ func (p *Processor) handleUploadAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
+	created = true
 	writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "job_id": jobID})
 }
 

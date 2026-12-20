@@ -59,6 +59,7 @@ func (p *Processor) retryJob(ctx context.Context, jobID string) (string, error) 
 		_ = os.RemoveAll(filepath.Dir(inputPath))
 		return "", err
 	}
+	p.removeSupersededInputs(ctx, job)
 	p.notifyDashboard()
 	p.runs.open(runID, "").publish(progressEvent("prepare", "queued", "Reprocessing queued; results will return to Review.", 6))
 	p.wakeQueue()

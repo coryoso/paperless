@@ -383,6 +383,8 @@ SQL migrations live in `internal/db/migrations/`, queries in `internal/db/querie
 
 The OCR pipeline retains the raw text and searchable PDF separately from the saved block JSON. Formatted text renders saved blocks directly; Markdown is not generated. Inbox files and dashboard uploads share a processing queue with two OCR workers by default; configure `ocr.workers` from 1–8 to change concurrency. Classification runs one document at a time while other documents continue OCR. The inbox checks file stability across each batch and keeps discovering new files while queued documents process.
 
+The processing folder is a workspace. After OCR, Paperless removes the input copy, rendered pages and single-page PDFs; the untouched original stays in `raw`. Cleaned page images and OCR word positions remain for the overlay view. Dry runs remove their workspace when they finish. Each service start also clears leftovers from earlier versions and interrupted dry runs older than a day, keeping the files of failed and unfinished documents.
+
 The queue is stored in the same SQLite database as the documents, using the embedded [goqite](https://github.com/maragudk/goqite) library, so it needs no separate service. Queued documents survive restarts and upgrades. A document interrupted by a restart starts again from its raw copy; after a crash this can take up to a minute, until the stopped process's reservation expires. A document that stops the process three times is marked as failed and can be retried from the dashboard. `paperless process-once` also finishes work left in the queue.
 
 ## Releases and the Homebrew tap

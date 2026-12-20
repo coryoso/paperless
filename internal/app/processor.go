@@ -113,7 +113,14 @@ func DryRunFile(ctx context.Context, cfg config.Config, path string) (DryRunResu
 		return DryRunResult{}, err
 	}
 	defer cleanup()
-	return processor.DryRunFile(ctx, path)
+	// The paths in the result point into this workspace; callers use its text.
+	runID := randomID()
+	defer func() {
+		if err := os.RemoveAll(filepath.Join(cfg.Paths.Processing, "dry-run", runID)); err != nil {
+			slog.Warn("could not remove dry-run workspace", "error", err)
+		}
+	}()
+	return processor.dryRunFile(ctx, path, runID, nil)
 }
 
 func newProcessor(ctx context.Context, cfg config.Config) (*Processor, func(), error) {
@@ -298,6 +305,7 @@ func (p *Processor) processJob(ctx context.Context, work processingWork, reporte
 		if err := moveFile(inboxPath, duplicatePath); err != nil {
 			return err
 		}
+		p.removeEmptyUploadDir(inboxPath)
 		// The file has moved: record that even if processing is being canceled.
 		if err := p.store.Queries.SetDuplicate(context.WithoutCancel(ctx), sqlc.SetDuplicateParams{
 			CurrentPath:            duplicatePath,
@@ -318,6 +326,7 @@ func (p *Processor) processJob(ctx context.Context, work processingWork, reporte
 	if err := moveFile(inboxPath, processingInput); err != nil {
 		return err
 	}
+	p.removeEmptyUploadDir(inboxPath)
 	if err := p.store.Queries.SetCurrentStatus(ctx, sqlc.SetCurrentStatusParams{
 		CurrentPath: processingInput, Status: StatusProcessing, UpdatedAt: db.Now(), ID: jobID,
 	}); err != nil {
@@ -346,6 +355,8 @@ func (p *Processor) processJob(ctx context.Context, work processingWork, reporte
 	}); err != nil {
 		return err
 	}
+	// The job now points to the searchable PDF, and the raw copy is untouched.
+	logCleanup(errors.Join(removeJobArtifact(processingInput, false), p.removeOCRIntermediates(jobID)), jobID)
 	p.notifyDashboard()
 
 	if err := p.waitForClassification(ctx, reporter); err != nil {
@@ -761,6 +772,10 @@ func (p *Processor) RejectJob(ctx context.Context, jobID string) error {
 		if err := removeJobArtifact(validatedPaths[index], artifact.recursive); err != nil {
 			return err
 		}
+	}
+	p.removeEmptyUploadDir(job.CurrentPath)
+	if err := p.removeJobInputs(ctx, jobID); err != nil {
+		return err
 	}
 	if err := p.store.DeleteJob(ctx, jobID); err != nil {
 		return err
