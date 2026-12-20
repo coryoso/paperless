@@ -248,7 +248,23 @@ Paths in the configuration may start with `~/` or a variable such as `$HOME`; va
 
 `service.poll_seconds`, `service.file_stability_seconds`, and `llm.timeout_seconds` must be between 1 and 86400. Zero or an omitted value selects the default.
 
-When configured to listen on a network interface, the dashboard supports document review, classification, backups, model installation, and settings changes from another machine. Only **Choose documents directory** and **Open Sharing settings** require opening Paperless on the Mac running the service, because they open native windows there. Browser writes must originate from the dashboard itself; cross-origin writes are rejected. This is not a login mechanism: anyone who can reach the dashboard has access to its network-enabled actions, so use a trusted network or an authenticated proxy. Proxies should preserve the browser-facing Host header for the origin check.
+When configured to listen on a network interface, the dashboard supports document review, classification, backups, model installation, and settings changes from another machine. Only **Choose documents directory** and **Open Sharing settings** require opening Paperless on the Mac running the service, because they open native windows there. Browser writes must originate from the dashboard itself; cross-origin writes are rejected. This is not a login mechanism: anyone who can reach the dashboard has access to its network-enabled actions, so use a trusted network or an authenticated proxy.
+
+To stop malicious websites from reaching the dashboard through DNS rebinding, Paperless answers only to hostnames it recognizes and returns `403` for any other `Host` header. These always work, on any port:
+
+- `localhost` and any IP address
+- this Mac's `.local` name, shown under **System Settings → General → Sharing**
+- the name in `service.host`, if you set one
+- this Mac's system hostname, such as `mac.fritz.box` or `mac`, when `service.host` is a network address such as `0.0.0.0`
+
+Add any other name, such as a reverse proxy's, a Tailscale name, or a custom DNS entry, to the configuration and restart Paperless:
+
+```toml
+[service]
+allowed_hosts = ["paperless.example.com"]
+```
+
+List exact hostnames without `https://`; wildcards are not supported. **If you upgrade and already use a proxy or custom name, add it before upgrading, or the dashboard will return `403` through that name.** Proxies must preserve the browser-facing Host header, because the origin check for writes also uses it. The dashboard can only be embedded in a frame by pages from its own address.
 
 The dashboard receives live change notifications over Server-Sent Events at `/api/dashboard/events`, then fetches a fresh snapshot. The processing pipeline explicitly publishes after saving each document stage, including received, processing, OCR complete, classified, review, archived, duplicate, and failed. Approval, rejection, recipient edits, folder refreshes, and backups also publish after their changes succeed. There are no database triggers, filesystem watchers, or periodic dashboard checks.
 

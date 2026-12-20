@@ -60,6 +60,8 @@ type Service struct {
 	Port                 int    `toml:"port"`
 	PollSeconds          int    `toml:"poll_seconds"`
 	FileStabilitySeconds int    `toml:"file_stability_seconds"`
+	// AllowedHosts are extra hostnames, such as a proxy's, used to open the dashboard.
+	AllowedHosts []string `toml:"allowed_hosts"`
 }
 
 // OCR engines for scanned pages. Embedded PDF text never needs one.

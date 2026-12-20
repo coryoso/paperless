@@ -26,12 +26,12 @@ func TestSetupGuideResumesAndOnlyCompletesAfterModelChoice(t *testing.T) {
 	p := &Processor{cfg: cfg, configPath: path, restart: make(chan struct{}, 1), directoryChooser: func(context.Context) (string, error) { return documents, nil }}
 	post := func(path, body string, status int) {
 		t.Helper()
-		r := httptest.NewRequest("POST", "http://paperless.test"+path, strings.NewReader(body))
+		r := httptest.NewRequest("POST", "http://localhost:8844"+path, strings.NewReader(body))
 		r.RemoteAddr = "192.168.1.2:1234"
 		if path == "/api/setup/documents-directory" {
 			r.RemoteAddr = "127.0.0.1:1234"
 		}
-		r.Header.Set("Origin", "http://paperless.test")
+		r.Header.Set("Origin", "http://localhost:8844")
 		w := httptest.NewRecorder()
 		p.handler().ServeHTTP(w, r)
 		if w.Code != status {

@@ -279,13 +279,29 @@ func (p *Processor) handler() http.Handler {
 	mux.HandleFunc("POST /api/setup/open-sharing-settings", p.handleOpenSharingSettingsAPI)
 	mux.HandleFunc("GET /files/{jobID}/{kind}", p.handleJobFile)
 	mux.HandleFunc("GET /files/{jobID}/pages/{page}/cleaned", p.handleJobPageImage)
+	// Registered routes win; without this, the web app would answer unknown ones.
+	mux.HandleFunc("GET /api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeAPIError(w, errors.New("API endpoint not found"), http.StatusNotFound)
+	})
 	mux.HandleFunc("GET /", handleWebAsset)
 
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, errors.New("cross-origin requests are not allowed; use the Paperless dashboard"), http.StatusForbidden)
 	}))
-	return protection.Handler(mux)
+	return withSecurityHeaders(newHostPolicy(p.cfg.Service).protect(protection.Handler(mux)))
+}
+
+// The app loads only its own bundled files. The PDF preview is a same-origin frame.
+const dashboardCSP = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Content-Security-Policy", dashboardCSP)
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (p *Processor) handleDashboardAPI(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +309,7 @@ func (p *Processor) handleDashboardAPI(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
 	}
-	reviews, err := p.store.Queries.ListReviewJobs(r.Context(), 100)
+	reviews, err := p.store.Queries.ListReviewJobs(r.Context(), -1) // SQLite: no limit
 	if err != nil {
 		writeAPIError(w, err, http.StatusInternalServerError)
 		return
@@ -527,7 +543,7 @@ func (p *Processor) handleApproveAPI(w http.ResponseWriter, r *http.Request) {
 		RecipientPostalAddress *document.PostalAddress `json:"recipient_postal_address"`
 		ArchiveMode            string                  `json:"archive_mode"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&input); err != nil {
 		writeAPIError(w, err, http.StatusBadRequest)
 		return
 	}
@@ -760,6 +776,8 @@ func serveLocalFile(w http.ResponseWriter, r *http.Request, filePath string) {
 	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
+	// Browsers' built-in PDF viewers can fail under the app's resource policy.
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 	w.Header().Set("Content-Disposition", "inline; filename=\""+strings.ReplaceAll(filepath.Base(filePath), "\"", "")+"\"")
 	http.ServeFile(w, r, filePath)
 }

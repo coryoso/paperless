@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"paperless/internal/config"
 )
@@ -50,5 +51,14 @@ func TestPrintInboxSetupIncludesConfiguredPath(t *testing.T) {
 	PrintInboxSetup(&output, cfg)
 	if !strings.Contains(output.String(), cfg.Paths.Inbox) {
 		t.Fatalf("setup output missing inbox path: %s", output.String())
+	}
+}
+
+func TestInboxShareStatusStopsWaiting(t *testing.T) {
+	started := time.Now()
+	// The background child keeps the output pipe open after the shell is killed.
+	status := inboxShareStatus("/inbox", 50*time.Millisecond, "/bin/sh", "-c", "sleep 5 & wait")
+	if elapsed := time.Since(started); elapsed > 2*time.Second || status.Checked || status.Shared {
+		t.Fatalf("elapsed = %s, status = %+v", elapsed, status)
 	}
 }

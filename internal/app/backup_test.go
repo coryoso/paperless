@@ -23,9 +23,9 @@ func TestDatabaseBackupCreatesRestorableSnapshotInDocumentsRoot(t *testing.T) {
 	if _, err := p.store.Conn().ExecContext(t.Context(), "INSERT INTO jobs (id, source_filename, scan_timestamp, updated_at, status) VALUES ('backup-job', 'scan.pdf', 'now', 'now', 'archived')"); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodPost, "http://paperless.test/api/backups", nil)
+	request := httptest.NewRequest(http.MethodPost, "http://localhost:8844/api/backups", nil)
 	request.RemoteAddr = "192.168.1.2:1234"
-	request.Header.Set("Origin", "http://paperless.test")
+	request.Header.Set("Origin", "http://localhost:8844")
 	response := httptest.NewRecorder()
 	p.handler().ServeHTTP(response, request)
 	if response.Code != http.StatusCreated {

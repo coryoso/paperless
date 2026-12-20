@@ -23,6 +23,7 @@ import { createRoot } from "react-dom/client";
 import { api } from "./api";
 import { createDashboardLoader, startDashboardRefresh } from "./refresh";
 import {
+  deletePrompt,
   recipientScopes,
   savedRecipientChoice,
   splitAddresses,
@@ -1326,12 +1327,7 @@ function JobDetail({
     }
   };
   const reject = async () => {
-    if (
-      !window.confirm(
-        "Reject and permanently delete this document and its stored copies?",
-      )
-    )
-      return;
+    if (!window.confirm(deletePrompt(job))) return;
     setSaving(true);
     setError("");
     try {
@@ -1379,6 +1375,23 @@ function JobDetail({
           onReprocess={onReprocess}
           disabled={saving}
         />
+      )}
+      {review && job.status === "failed" && (
+        <div className="reprocess-action">
+          <button
+            type="button"
+            className="danger-button"
+            disabled={saving}
+            onClick={reject}
+          >
+            <Trash2 /> Delete document
+          </button>
+          {error && (
+            <div className="form-error" role="alert">
+              {error}
+            </div>
+          )}
+        </div>
       )}
       <div className="fact-row identity-facts">
         <Fact

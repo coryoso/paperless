@@ -106,3 +106,16 @@ export function learnedAlias(
     ? ""
     : detected;
 }
+
+// Confirmation shown before a document is permanently deleted.
+export function deletePrompt(
+  job: Pick<import("./types").Job, "status" | "final_path">,
+): string {
+  const action =
+    job.status === "failed"
+      ? "Permanently delete this failed document and its stored copies?"
+      : "Reject and permanently delete this document and its stored copies?";
+  return job.final_path
+    ? `${action} The file already saved in your archive stays there.`
+    : action;
+}

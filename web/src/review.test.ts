@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { usesOtherDirectory, splitAddresses } from "./review";
+import { deletePrompt, usesOtherDirectory, splitAddresses } from "./review";
 
 test("keeps postal lines together while separating multiple addresses", () => {
   expect(
@@ -74,4 +74,16 @@ test("saved recipients and aliases are preferred within the detected capacity", 
   expect(learnedAlias("A. Example", profiles[0])).toBe("");
   expect(learnedAlias("Alex Examp1e", profiles[0])).toBe("Alex Examp1e");
   expect(learnedAlias("unknown", profiles[0])).toBe("");
+});
+
+test("delete confirmation names failed documents and filed copies", () => {
+  expect(deletePrompt({ status: "failed", final_path: "" })).toBe(
+    "Permanently delete this failed document and its stored copies?",
+  );
+  expect(deletePrompt({ status: "needs_review", final_path: "" })).toContain(
+    "Reject and permanently delete",
+  );
+  expect(
+    deletePrompt({ status: "failed", final_path: "/archive/a.pdf" }),
+  ).toContain("already saved in your archive stays there");
 });
