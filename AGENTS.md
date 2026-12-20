@@ -7,6 +7,7 @@ Use the root Makefile as the development entry point. Go and Bun must be install
 - Run `make check` for the full validation suite, including formatting, linting, frontend tests, and Go tests. CI and release workflows use `make fmt-check lint web-test test-unit` to skip the OCR acceptance tests; a separate CI job installs Tesseract, Poppler, and qpdf and runs them with `make test-ocr`.
 - Run `make vulncheck` after changing Go or frontend dependencies, or the Go toolchain. The `toolchain` line in `go.mod` pins the Go release used by CI and releases; `make go-update` moves it to the latest patch release. The `go` line is only the minimum supported version. `.bun-version` pins Bun for the workflows.
 - Pin GitHub Actions to a full commit SHA with the release in a trailing comment, such as `uses: owner/action@<sha> # v1.2.3`.
+- Use Conventional Commits for pull request titles, such as `feat(web): ...` or `fix: ...`. They set the release labels, the next version, and the release notes; CI rejects other titles. Keep the sections in `.github/release-drafter.yml` and `.github/release.yml` in sync.
 - For frontend-only work, use `make web-fmt`, `make web-fmt-check`, `make web-lint`, and `make web-test`. Run `make web-build` to check TypeScript and build the embedded assets.
 
 # Frontend and generated assets
