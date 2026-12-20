@@ -86,10 +86,19 @@ func (p *Processor) handleClassifyBlocksAPI(w http.ResponseWriter, r *http.Reque
 	for i := range candidate.Blocks {
 		candidate.Blocks[i].Type = ""
 	}
-	candidate.Unified, err = classify.UnifyDocument(ctx, p.cfg, candidate)
-	if err != nil {
+	// Labels do not need the extraction model, so relabelling works without it
+	// and keeps the fields that were read before. Regrouped blocks have new IDs,
+	// so saved fields cannot carry over to them.
+	unified, err := classify.UnifyDocument(ctx, p.cfg, candidate)
+	switch {
+	case err == nil || original.Unified == nil:
+		candidate.Unified = unified
+	case candidate.Unified == nil:
 		writeAPIError(w, err, 502)
 		return
+	default:
+		saved := *original.Unified
+		candidate.Unified = &saved
 	}
 	labels, err := classify.LabelBlocks(ctx, p.cfg, candidate)
 	if errors.Is(err, classify.ErrNoLabels) {
