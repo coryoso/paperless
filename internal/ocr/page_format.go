@@ -48,6 +48,11 @@ func documentPageFormat(pages []imageAnalysis) image.Point {
 		size.X = max(size.X, bounds.X)
 		size.Y = max(size.Y, bounds.Y)
 	}
+	// Combining the widest and the longest page can ask for a canvas far larger
+	// than either. Keep such pages at their own sizes instead.
+	if int64(size.X)*int64(size.Y) > maxCanvasPixels {
+		return image.Point{}
+	}
 	return size
 }
 
@@ -90,12 +95,7 @@ func similarPageEdge(a, b int) bool {
 }
 
 func normalizePageImage(path string, format image.Point, source image.Rectangle) (image.Rectangle, error) {
-	input, err := os.Open(path)
-	if err != nil {
-		return image.Rectangle{}, err
-	}
-	img, _, err := image.Decode(input)
-	input.Close()
+	img, err := decodeImageFile(path, maxCanvasPixels)
 	if err != nil {
 		return image.Rectangle{}, err
 	}

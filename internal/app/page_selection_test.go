@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"paperless/internal/classify"
 	"paperless/internal/db"
 	"paperless/internal/db/sqlc"
@@ -84,6 +85,80 @@ func TestPageOrderPersistsAndDrivesPreview(t *testing.T) {
 			}
 			assertArchiveContent(t, path, "original PDF")
 		})
+	}
+}
+
+// qpdf repairs a wrong startxref, succeeds, and exits with status 3.
+func TestSelectedPDFAcceptsQPDFWarnings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping qpdf integration test in short mode")
+	}
+	if _, err := exec.LookPath("qpdf"); err != nil {
+		t.Skip("qpdf is not installed")
+	}
+	p, cleanup, err := newProcessor(t.Context(), testServerConfig(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	path := filepath.Join(t.TempDir(), "damaged.pdf")
+	damaged := `%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << >> >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>
+endobj
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+5
+%%EOF
+`
+	if err := os.WriteFile(path, []byte(damaged), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.store.Queries.CreateJob(t.Context(), sqlc.CreateJobParams{ID: "damaged", Status: StatusNeedsReview, CurrentPath: path, SourceFilename: "damaged.pdf", ScanTimestamp: db.Now(), UpdatedAt: db.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.store.Conn().Exec(`UPDATE jobs SET page_count=3 WHERE id='damaged'`); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/", strings.NewReader(`{"included":[1,3],"order":[3,1,2]}`))
+	r.SetPathValue("jobID", "damaged")
+	w := httptest.NewRecorder()
+	p.handlePageSelection(w, r)
+	if w.Code != 200 {
+		t.Fatalf("save: %d %s", w.Code, w.Body.String())
+	}
+	job, err := p.store.Queries.GetJob(t.Context(), "damaged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, count, err := p.selectedPDF(t.Context(), job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(selected)
+	if count != 2 {
+		t.Fatalf("selected %d pages", count)
+	}
+	// The repaired output is valid, so checking it reports no warnings.
+	if output, err := exec.Command("qpdf", "--check", selected).CombinedOutput(); err != nil {
+		t.Fatalf("selected PDF is invalid: %v: %s", err, output)
+	}
+	pages, err := exec.Command("qpdf", "--show-npages", selected).Output()
+	if err != nil || strings.TrimSpace(string(pages)) != "2" {
+		t.Fatalf("selected PDF pages = %q, %v", pages, err)
 	}
 }
 

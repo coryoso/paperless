@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/jpeg"
 	"image/png"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -282,12 +282,14 @@ func inspectNativePDF(ctx context.Context, inputPath string) (nativePDFProfile, 
 	if err != nil {
 		return nativePDFProfile{}, err
 	}
-	cmd := exec.CommandContext(ctx, "pdftotext", "-layout", commandPath, "-")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return nativePDFProfile{}, fmt.Errorf("pdftotext failed: %w: %s", err, strings.TrimSpace(string(output)))
+	if err := checkPDFPageCount(pageCount); err != nil {
+		return nativePDFProfile{}, err
 	}
-	pageTexts := splitPDFTextPages(string(output), pageCount)
+	output, err := commandStdout(ctx, "pdftotext", "-layout", commandPath, "-")
+	if err != nil {
+		return nativePDFProfile{}, err
+	}
+	pageTexts := splitPDFTextPages(output, pageCount)
 	largeImagePages, err := pdfPagesWithLargeImages(ctx, commandPath)
 	if err != nil {
 		return nativePDFProfile{}, err
@@ -310,12 +312,11 @@ func inspectNativePDF(ctx context.Context, inputPath string) (nativePDFProfile, 
 }
 
 func pdfPagesWithLargeImages(ctx context.Context, inputPath string) (map[int]bool, error) {
-	cmd := exec.CommandContext(ctx, "pdfimages", "-list", inputPath)
-	output, err := cmd.CombinedOutput()
+	output, err := commandStdout(ctx, "pdfimages", "-list", inputPath)
 	if err != nil {
-		return nil, fmt.Errorf("pdfimages failed: %w: %s", err, strings.TrimSpace(string(output)))
+		return nil, err
 	}
-	return parseLargeImagePages(string(output)), nil
+	return parseLargeImagePages(output), nil
 }
 
 func parseLargeImagePages(output string) map[int]bool {
@@ -339,22 +340,11 @@ func parseLargeImagePages(output string) map[int]bool {
 }
 
 func pdfPageCount(ctx context.Context, inputPath string) (int, error) {
-	cmd := exec.CommandContext(ctx, "pdfinfo", inputPath)
-	output, err := cmd.CombinedOutput()
+	output, err := commandStdout(ctx, "pdfinfo", inputPath)
 	if err != nil {
-		return 0, fmt.Errorf("pdfinfo failed: %w: %s", err, strings.TrimSpace(string(output)))
+		return 0, err
 	}
-	for _, line := range strings.Split(string(output), "\n") {
-		label, value, ok := strings.Cut(line, ":")
-		if !ok || !strings.EqualFold(strings.TrimSpace(label), "Pages") {
-			continue
-		}
-		count, err := strconv.Atoi(strings.TrimSpace(value))
-		if err == nil && count > 0 {
-			return count, nil
-		}
-	}
-	return 0, errors.New("pdfinfo did not report a positive page count")
+	return parsePDFPageCount(output)
 }
 
 func splitPDFTextPages(text string, pageCount int) []string {
@@ -410,12 +400,11 @@ func preserveDigitalPDF(inputPath, workDir string, profile nativePDFProfile, rep
 }
 
 func AvailableLanguages(ctx context.Context) (map[string]bool, error) {
-	cmd := exec.CommandContext(ctx, "tesseract", "--list-langs")
-	output, err := cmd.CombinedOutput()
+	output, err := commandStdout(ctx, "tesseract", "--list-langs")
 	if err != nil {
-		return nil, fmt.Errorf("tesseract --list-langs failed: %w: %s", err, strings.TrimSpace(string(output)))
+		return nil, fmt.Errorf("list languages: %w", err)
 	}
-	return parseLanguages(string(output)), nil
+	return parseLanguages(output), nil
 }
 
 func ResolveLanguages(ctx context.Context, configured []string) (string, []string, error) {
@@ -497,10 +486,20 @@ func renderInput(ctx context.Context, cfg config.Config, inputPath string, outDi
 	if err != nil {
 		return nil, fmt.Errorf("PDF input missing: %w", err)
 	}
+	ranges, err := planPDFRender(ctx, pdfPath, cfg.OCR.RenderDPI)
+	if err != nil {
+		return nil, err
+	}
 	prefix := externalWritePath(filepath.Join(outDir, "page"))
-	cmd := exec.CommandContext(ctx, "pdftoppm", "-png", "-r", fmt.Sprint(cfg.OCR.RenderDPI), pdfPath, prefix)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("pdftoppm failed: %w: %s", err, strings.TrimSpace(string(output)))
+	for _, pages := range ranges {
+		if pages.dpi != cfg.OCR.RenderDPI {
+			slog.Warn("rendering oversized PDF pages at reduced resolution", "first", pages.first, "last", pages.last, "dpi", pages.dpi)
+		}
+		// Page numbers are padded to the document's page count, so separately
+		// rendered ranges still sort in page order.
+		if _, err := commandStdout(ctx, "pdftoppm", "-png", "-r", strconv.Itoa(pages.dpi), "-f", strconv.Itoa(pages.first), "-l", strconv.Itoa(pages.last), pdfPath, prefix); err != nil {
+			return nil, err
+		}
 	}
 	files, err := filepath.Glob(prefix + "-*.png")
 	if err != nil {
@@ -511,12 +510,7 @@ func renderInput(ctx context.Context, cfg config.Config, inputPath string, outDi
 }
 
 func cleanImage(ctx context.Context, cfg config.Config, inputPath string, outputPath string) (imageAnalysis, error) {
-	input, err := os.Open(inputPath)
-	if err != nil {
-		return imageAnalysis{}, err
-	}
-	defer input.Close()
-	img, _, err := image.Decode(input)
+	img, err := decodeImageFile(inputPath, maxImagePixels)
 	if err != nil {
 		return imageAnalysis{}, err
 	}
@@ -538,7 +532,7 @@ func cleanImage(ctx context.Context, cfg config.Config, inputPath string, output
 	if initial.Layout == "receipt-or-small-document" {
 		deskewAngle = detectTextSkewAngle(working)
 	}
-	if math.Abs(deskewAngle) >= 0.15 {
+	if math.Abs(deskewAngle) >= 0.15 && rotatedPixels(working.Bounds(), deskewAngle) <= maxCanvasPixels {
 		working = rotateImage(working, deskewAngle)
 	} else {
 		deskewAngle = 0
@@ -769,12 +763,11 @@ func detectOrientation(ctx context.Context, inputPath string) int {
 	if err != nil {
 		return 0
 	}
-	cmd := exec.CommandContext(ctx, "tesseract", commandImagePath, "stdout", "--psm", "0", "-l", "osd")
-	output, err := cmd.CombinedOutput()
+	output, err := commandStdout(ctx, "tesseract", commandImagePath, "stdout", "--psm", "0", "-l", "osd")
 	if err != nil {
 		return 0
 	}
-	return parseOrientation(output)
+	return parseOrientation([]byte(output))
 }
 
 func parseOrientation(output []byte) int {
@@ -1098,6 +1091,14 @@ func rotateImage(img image.Image, degrees float64) image.Image {
 	return out
 }
 
+// rotatedPixels estimates the canvas rotateImage needs, which for long, thin
+// images is far larger than the image itself.
+func rotatedPixels(bounds image.Rectangle, degrees float64) float64 {
+	sin, cos := math.Sincos(degrees * math.Pi / 180)
+	w, h := float64(bounds.Dx()), float64(bounds.Dy())
+	return (math.Abs(cos)*w + math.Abs(sin)*h) * (math.Abs(sin)*w + math.Abs(cos)*h)
+}
+
 func fillWhite(img *image.RGBA) {
 	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
 		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
@@ -1159,10 +1160,9 @@ func mergePDFs(ctx context.Context, inputs []string, output string) error {
 		}
 		args = append(args, path)
 	}
-	args = append(args, "--", externalWritePath(output))
-	cmd := exec.CommandContext(ctx, "qpdf", args...)
-	if combined, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("qpdf merge failed: %w: %s", err, strings.TrimSpace(string(combined)))
+	args = append(args, "--")
+	if err := RunQPDF(ctx, externalWritePath(output), args...); err != nil {
+		return fmt.Errorf("merge page PDFs: %w", err)
 	}
 	return nil
 }
@@ -1211,12 +1211,7 @@ func resolveExternalPath(path string) string {
 }
 
 func convertImageToPNG(inputPath, outputPath string) error {
-	input, err := os.Open(inputPath)
-	if err != nil {
-		return err
-	}
-	defer input.Close()
-	img, err := jpeg.Decode(input)
+	img, err := decodeImageFile(inputPath, maxImagePixels)
 	if err != nil {
 		return err
 	}

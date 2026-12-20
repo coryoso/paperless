@@ -15,12 +15,7 @@ import (
 // BlankPage combines image evidence with confident OCR. Faint reverse-side
 // show-through is ignored; printed forms and images with substantial ink stay.
 func BlankPage(imagePath, tsvPath string) (bool, string, error) {
-	f, err := os.Open(imagePath)
-	if err != nil {
-		return false, "", err
-	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
+	img, err := decodeImageFile(imagePath, maxCanvasPixels)
 	if err != nil {
 		return false, "", err
 	}
@@ -80,12 +75,7 @@ func BlankPDFPage(ctx context.Context, path string, page int) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("render blank-page candidate: %w: %s", err, output)
 	}
-	f, err := os.Open(base + ".png")
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
+	img, err := decodeImageFile(base+".png", maxCanvasPixels)
 	if err != nil {
 		return false, err
 	}

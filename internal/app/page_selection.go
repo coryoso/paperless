@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -187,10 +186,9 @@ func (p *Processor) selectedPDF(ctx context.Context, job sqlc.Job) (string, int,
 	temp.Close()
 	os.Remove(path)
 	// Keep the complete searchable PDF and raw scan intact until approval.
-	cmd := exec.CommandContext(ctx, "qpdf", job.CurrentPath, "--pages", ".", strings.Join(keep, ","), "--", path)
-	if output, e := cmd.CombinedOutput(); e != nil {
+	if e := ocr.RunQPDF(ctx, path, job.CurrentPath, "--pages", ".", strings.Join(keep, ","), "--"); e != nil {
 		os.Remove(path)
-		return "", 0, fmt.Errorf("select PDF pages: %w: %s", e, output)
+		return "", 0, fmt.Errorf("select PDF pages: %w", e)
 	}
 	return path, len(keep), nil
 }
